@@ -12,6 +12,7 @@ import {
 import { getXasiatAlbumImageSelector } from '@shared/album-utils';
 import type { ContentToBackgroundMessage } from '@shared/messages';
 import type { RawCandidateGroup, RawVideoCandidateGroup } from '@shared/types';
+import { getXPhotoHighResolutionUrl, isXProfilePhotoPage } from '@shared/x-photo-utils';
 import {
   extractFromCssBackground,
   extractFromImageElement,
@@ -61,6 +62,26 @@ const MEDIA_TARGET_SELECTOR = [
   '[style*="background"]',
   '[style*="url("]',
 ].join(', ');
+
+function prepareXPhotoGroup(group: RawCandidateGroup): RawCandidateGroup | null {
+  const url = getXPhotoHighResolutionUrl(group.primaryUrl);
+  if (!url) return null;
+  if (url === group.primaryUrl) return group;
+
+  const highResolution = group.variants.find((variant) => variant.url === url) ?? {
+    url,
+    source: group.variants[0]!.source,
+    naturalWidth: null,
+    naturalHeight: null,
+  };
+  return {
+    ...group,
+    variants: [
+      { ...highResolution, role: 'link-target' },
+      ...group.variants.filter((variant) => variant.url !== url),
+    ],
+  };
+}
 
 /**
  * Checks whether the Chrome extension context is still alive.
@@ -124,6 +145,7 @@ export function createChunkRunner(options: {
   let isDestroyed = false;
   let currentScanEpoch = 0;
   let albumImageSelector: string | undefined;
+  let xProfilePhotoPage = false;
   let elementCounter = 0;
   let domOrderCounter = 0;
   const elementIdMap = new WeakMap<Element, number>();
@@ -320,6 +342,11 @@ export function createChunkRunner(options: {
     if (isDestroyed || !isExtensionContextValid()) {
       destroy();
       return;
+    }
+    if (xProfilePhotoPage) {
+      const photo = prepareXPhotoGroup(group);
+      if (!photo) return;
+      group = photo;
     }
     group = { ...group, variants: group.variants.slice(0, MAX_VARIANTS_PER_ITEM) };
     if (group.primaryUrl.startsWith('data:') && group.primaryUrl.length > INLINE_DATA_URL_SESSION_MAX_CHARS) {
@@ -672,6 +699,7 @@ export function createChunkRunner(options: {
       // Resume from destroyed state if requested
       isDestroyed = false;
       albumImageSelector = getXasiatAlbumImageSelector(window.location.href);
+      xProfilePhotoPage = isXProfilePhotoPage(window.location.href);
       ensureObserving();
 
       currentScanEpoch = scanEpoch;

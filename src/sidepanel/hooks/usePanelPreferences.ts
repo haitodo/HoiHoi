@@ -9,7 +9,7 @@ const EMPTY_IMAGE_FILTER: FilterState = {
   includeUnknownDimensions: false,
 };
 
-const DEFAULT_IMAGE_FILTER: FilterState = {
+export const DEFAULT_IMAGE_FILTER: FilterState = {
   ...EMPTY_IMAGE_FILTER,
   minWidth: 500,
   minHeight: 500,

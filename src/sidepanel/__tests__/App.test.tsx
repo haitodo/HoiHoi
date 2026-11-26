@@ -376,6 +376,37 @@ describe('side panel media views', () => {
     expect(largeImg.parentElement!.style.maxHeight).toBe('460px');
   });
 
+  it('shows X photos with unmeasured high-resolution variants under the default size filter', () => {
+    const thumbnail = 'https://pbs.twimg.com/media/Photo?format=jpg&name=small';
+    const highResolution = 'https://pbs.twimg.com/media/Photo?format=jpg&name=4096x4096';
+    const photo = image(1, 'photo', null);
+    photo.primaryUrl = thumbnail;
+    photo.selectedUrl = highResolution;
+    photo.variants = [
+      { ...photo.variants[0]!, url: highResolution, roles: ['link-target'] },
+      { ...photo.variants[0]!, url: thumbnail, naturalWidth: 680, naturalHeight: 453 },
+    ];
+    render({ pageUrl: 'https://x.com/example/media?filter=photo', items: [photo] });
+
+    expect(container.querySelector<HTMLImageElement>('img[alt="Thumbnail"]')?.src).toBe(thumbnail);
+    expect(container.querySelector<HTMLSelectElement>('.card-variant-select')?.value).toBe(highResolution);
+    expect(panel.selectAllVisible).toHaveBeenCalledExactlyOnceWith([photo.itemId], 'image');
+
+    const allowUnmeasured = container.querySelector<HTMLInputElement>('.scan-unknown-select-toggle input')!;
+    expect(allowUnmeasured.checked).toBe(true);
+    act(() => allowUnmeasured.click());
+    expect(container.querySelector('img[alt="Thumbnail"]')).toBeNull();
+    expect(localStorage.getItem('wic_filter_preferences')).toBeNull();
+  });
+
+  it('applies a custom size filter to X photos', () => {
+    localStorage.setItem('wic_filter_preferences', JSON.stringify({ minWidth: 1000, minHeight: 500 }));
+    render({ pageUrl: 'https://x.com/example/media?filter=photo', items: [image(1, 'unmeasured', null)] });
+
+    expect(container.querySelector('img[alt="Thumbnail"]')).toBeNull();
+    expect(panel.selectAllVisible).not.toHaveBeenCalled();
+  });
+
   it('allows selecting unknown-dimension images per page without changing saved size filters', () => {
     const unknown1 = image(1, 'album1', null);
     const unknown2 = image(2, 'album2', null);

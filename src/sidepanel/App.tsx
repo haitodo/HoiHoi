@@ -1,6 +1,7 @@
 import { useCallback, useId, useMemo, useState } from 'react';
 import type { ImageItem, TabSessionSnapshot, VideoItem } from '@shared/types';
 import { formatByteSize, getActiveVideoVariant } from '@shared/video-utils';
+import { isXProfilePhotoPage } from '@shared/x-photo-utils';
 import { DownloadFooter } from './components/DownloadFooter';
 import { EmptyOrStatusView } from './components/EmptyOrStatusView';
 import { FilterBar } from './components/FilterBar';
@@ -19,7 +20,7 @@ import { useAutoSelectOnScan } from './hooks/useAutoSelectOnScan';
 import { useBlobStreamBridge } from './hooks/useBlobStreamBridge';
 import { useMediaSelection } from './hooks/useMediaSelection';
 import { usePanelActivity } from './hooks/usePanelActivity';
-import { usePanelPreferences } from './hooks/usePanelPreferences';
+import { DEFAULT_IMAGE_FILTER, usePanelPreferences } from './hooks/usePanelPreferences';
 import { useTabSession } from './hooks/useTabSession';
 import { useVideoMetadataProber } from './hooks/useVideoMetadataProber';
 import { getImageView, getVideoView } from './utils/media-view';
@@ -78,25 +79,24 @@ export function App() {
   const { mediaMode, setMediaMode, image: imagePrefs, video: videoPrefs } = usePanelPreferences();
   const [optionsOpen, setOptionsOpen] = useState(false);
   const optionsId = useId();
-  const [allowedUnknownSessions, setAllowedUnknownSessions] = useState<ReadonlySet<string>>(() => new Set());
+  const [unknownSelectionBySession, setUnknownSelectionBySession] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const sessionKey = activeTabId !== null && snapshot?.scanEpoch !== undefined && !isGlobalBlockedStatus
     ? `${activeTabId}:${snapshot.scanEpoch}`
     : null;
-  const allowUnknownSelection = sessionKey !== null && allowedUnknownSessions.has(sessionKey);
+  const allowUnknownByDefault = imagePrefs.filter.minWidth === DEFAULT_IMAGE_FILTER.minWidth &&
+    imagePrefs.filter.minHeight === DEFAULT_IMAGE_FILTER.minHeight && isXProfilePhotoPage(snapshot?.pageUrl);
+  const allowUnknownSelection = sessionKey !== null &&
+    (unknownSelectionBySession.get(sessionKey) ?? allowUnknownByDefault);
   const setAllowUnknownSelectionForSession = useCallback((allow: boolean) => {
     if (!sessionKey) return;
-    setAllowedUnknownSessions((prev) => {
-      if (allow === prev.has(sessionKey)) return prev;
-      const next = new Set(prev);
-      if (allow) {
-        if (next.size >= 20) {
-          const oldest = next.values().next().value;
-          if (oldest) next.delete(oldest);
-        }
-        next.add(sessionKey);
-      } else {
-        next.delete(sessionKey);
+    setUnknownSelectionBySession((prev) => {
+      if (allow === prev.get(sessionKey)) return prev;
+      const next = new Map(prev);
+      if (!next.has(sessionKey) && next.size >= 20) {
+        const oldest = next.keys().next().value;
+        if (oldest) next.delete(oldest);
       }
+      next.set(sessionKey, allow);
       return next;
     });
   }, [sessionKey]);
