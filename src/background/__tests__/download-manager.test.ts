@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DownloadManager } from '../download-manager';
 import { sessionStore } from '../session-store';
 import { refererRuleManager } from '../referer-rules';
-import { BLOB_DOWNLOAD_MAX_BYTES } from '@shared/constants';
+import { BLOB_DOWNLOAD_MAX_BYTES, VIDEO_BLOB_MAX_BYTES } from '@shared/constants';
 
 describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
   let manager: DownloadManager;
@@ -494,6 +494,9 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
     await new Promise((r) => setTimeout(r, 25));
 
     // vid_1 resolved opaque /vsrc/sd/... into Sample Video Title/1234567.mp4 via minted ObjectURL
+    expect(runtimeMessages).toContainEqual(expect.objectContaining({
+      type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL', itemId: 'vid_1', maxBytes: VIDEO_BLOB_MAX_BYTES,
+    }));
     expect(startedDownloads).toHaveLength(1);
     expect(startedDownloads[0]?.url).toBe(mintedObjectUrl);
     expect(startedDownloads[0]?.filename).toBe('Sample Video Title/1234567.mp4');

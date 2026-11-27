@@ -1,6 +1,5 @@
 import {
   BLOB_DOWNLOAD_MAX_BYTES,
-  BUFFERED_VIDEO_MAX_BYTES,
   INLINE_VIDEO_BLOB_MAX_BYTES,
   MAX_CONCURRENT_DOWNLOADS,
   MAX_CONCURRENT_VIDEO_DOWNLOADS,
@@ -702,7 +701,7 @@ export class DownloadManager {
     } else if (targetUrl.startsWith('http:') || targetUrl.startsWith('https:')) {
       const preparedHttp = await this.prepareHttpDownload({
         tabId, itemId, targetUrl, pageUrl: session.pageUrl, panelId,
-        mediaMode: 'video', maxBytes: BUFFERED_VIDEO_MAX_BYTES,
+        mediaMode: 'video', maxBytes: VIDEO_BLOB_MAX_BYTES,
       });
       if (!preparedHttp) return;
       downloadableUrl = preparedHttp.downloadableUrl;

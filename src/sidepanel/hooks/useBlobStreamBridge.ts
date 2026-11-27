@@ -1,5 +1,10 @@
 import { useEffect } from 'react';
-import { BLOB_STREAM_CHUNK_BYTES, PORT_NAMES, VIDEO_BLOB_MAX_BYTES } from '@shared/constants';
+import {
+  BLOB_STREAM_CHUNK_BYTES,
+  BUFFERED_VIDEO_MAX_BYTES,
+  PORT_NAMES,
+  VIDEO_BLOB_MAX_BYTES,
+} from '@shared/constants';
 import {
   isBgToPanelRpc,
   type BlobStreamPortMessage,
@@ -10,8 +15,8 @@ import {
 import { inferVideoFormat, parseContentRangeTotalBytes } from '@shared/video-utils';
 import type { MediaMode } from '@shared/types';
 import { PANEL_INSTANCE_ID } from '../panel-instance';
+import { createMediaBuffer, type MediaBuffer } from '../utils/media-buffer';
 
-const HTTP_BLOB_SLICE_FLUSH_BYTES = 8 * 1024 * 1024; // 8 MB slices keep V8 heap flat
 const PROGRESS_REPORT_THROTTLE_MS = 250;
 const SW_KEEPALIVE_INTERVAL_MS = 5_000;
 
@@ -105,6 +110,7 @@ export function useBlobStreamBridge(): void {
 
       let bytesReceived = 0;
       let totalBytes: number | undefined;
+      let buffer: MediaBuffer | undefined;
       const keepaliveTimer = window.setInterval(() => {
         reportHttpProgress(tabId, itemId, transferId, bytesReceived, totalBytes);
       }, SW_KEEPALIVE_INTERVAL_MS);
@@ -155,24 +161,6 @@ export function useBlobStreamBridge(): void {
           }
         }
 
-        if (totalBytes && totalBytes > maxBytes) {
-          try {
-            await response.body?.cancel();
-          } catch {}
-          return {
-            ok: true,
-            data: {
-              mode: 'direct_url_fallback',
-              finalUrl,
-              mimeType: cleanMime || undefined,
-              totalBytes,
-              contentDisposition,
-            },
-          };
-        }
-
-        reportHttpProgress(tabId, itemId, transferId, 0, totalBytes);
-
         const inferredFmt = inferVideoFormat(finalUrl, cleanMime || undefined);
         const resolvedMime =
           mediaMode === 'image'
@@ -185,79 +173,62 @@ export function useBlobStreamBridge(): void {
                   ? 'video/quicktime'
                   : 'video/mp4';
 
-        if (!response.body) {
-          const blob = await response.blob();
-          const finalBlob = blob.type === resolvedMime ? blob : new Blob([blob], { type: resolvedMime });
-          const objectUrl = URL.createObjectURL(finalBlob);
-          registerSidePanelObjectUrl(objectUrl);
-          reportHttpProgress(tabId, itemId, transferId, finalBlob.size, finalBlob.size);
-          return {
-            ok: true,
-            data: {
-              mode: 'object_url',
-              objectUrl,
-              finalUrl,
-              mimeType: resolvedMime,
-              totalBytes: finalBlob.size,
-              contentDisposition,
-            },
-          };
-        }
+        const fallback = {
+          ok: true,
+          data: {
+            mode: 'direct_url_fallback',
+            finalUrl,
+            mimeType: cleanMime || undefined,
+            totalBytes,
+            contentDisposition,
+          },
+        } satisfies MessageResult<HttpMediaFetchResponse>;
+        const reader = response.body?.getReader();
+        if (reader) {
+          try {
+            const expectedBytes = totalBytes ?? 0;
+            if (expectedBytes > maxBytes) return fallback;
 
-        const reader = response.body.getReader();
-        let blobSlices: Blob[] = [];
-        let pendingChunks: Uint8Array[] = [];
-        let pendingSliceBytes = 0;
-        let lastProgressAt = performance.now();
+            // Keep a successful response for large videos so saving it needs no second GET.
+            buffer = await createMediaBuffer(maxBytes, {
+              useTemporaryFile: mediaMode === 'video' &&
+                (totalBytes ?? maxBytes) > BUFFERED_VIDEO_MAX_BYTES,
+            });
+            if (expectedBytes > buffer.byteLimit) return fallback;
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!value || value.byteLength === 0) continue;
+            reportHttpProgress(tabId, itemId, transferId, 0, totalBytes);
+            let lastProgressAt = performance.now();
+            while (true) {
+              controller.signal.throwIfAborted();
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!value || value.byteLength === 0) continue;
 
-          bytesReceived += value.byteLength;
-          if (bytesReceived > maxBytes) {
-            try {
-              await reader.cancel();
-            } catch {}
-            blobSlices = [];
-            pendingChunks = [];
-            return {
-              ok: true,
-              data: {
-                mode: 'direct_url_fallback',
-                finalUrl,
-                mimeType: cleanMime || undefined,
-                contentDisposition,
-              },
-            };
-          }
+              if (bytesReceived + value.byteLength > buffer.byteLimit) return fallback;
+              try {
+                await buffer.write(value);
+              } catch (error) {
+                if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+                  return fallback;
+                }
+                throw error;
+              }
+              bytesReceived += value.byteLength;
 
-          pendingChunks.push(value);
-          pendingSliceBytes += value.byteLength;
-
-          if (pendingSliceBytes >= HTTP_BLOB_SLICE_FLUSH_BYTES) {
-            blobSlices.push(new Blob(pendingChunks as BlobPart[]));
-            pendingChunks = [];
-            pendingSliceBytes = 0;
-          }
-
-          const now = performance.now();
-          if (now - lastProgressAt >= PROGRESS_REPORT_THROTTLE_MS) {
-            lastProgressAt = now;
-            reportHttpProgress(tabId, itemId, transferId, bytesReceived, totalBytes);
+              const now = performance.now();
+              if (now - lastProgressAt >= PROGRESS_REPORT_THROTTLE_MS) {
+                lastProgressAt = now;
+                reportHttpProgress(tabId, itemId, transferId, bytesReceived, totalBytes);
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
           }
         }
 
-        if (pendingChunks.length > 0) {
-          blobSlices.push(new Blob(pendingChunks as BlobPart[]));
-          pendingChunks = [];
-        }
-
-        const finalBlob = new Blob(blobSlices, { type: resolvedMime });
-        blobSlices = [];
-
-        if (finalBlob.size === 0) {
+        controller.signal.throwIfAborted();
+        if (!buffer || bytesReceived === 0) {
           return {
             ok: false,
             error: `空の${mediaLabel}データ (0 bytes) が返されました`,
@@ -265,9 +236,14 @@ export function useBlobStreamBridge(): void {
           };
         }
 
-        const objectUrl = URL.createObjectURL(finalBlob);
-        registerSidePanelObjectUrl(objectUrl);
-        reportHttpProgress(tabId, itemId, transferId, finalBlob.size, finalBlob.size);
+        const { objectUrl, totalBytes: savedBytes, dispose } = await buffer.finish(resolvedMime);
+        registerSidePanelObjectUrl(objectUrl, dispose);
+        buffer = undefined;
+        if (controller.signal.aborted) {
+          releaseSidePanelObjectUrl(objectUrl);
+          controller.signal.throwIfAborted();
+        }
+        reportHttpProgress(tabId, itemId, transferId, savedBytes, savedBytes);
 
         return {
           ok: true,
@@ -276,7 +252,7 @@ export function useBlobStreamBridge(): void {
             objectUrl,
             finalUrl,
             mimeType: resolvedMime,
-            totalBytes: finalBlob.size,
+            totalBytes: savedBytes,
             contentDisposition,
           },
         };
@@ -298,6 +274,7 @@ export function useBlobStreamBridge(): void {
           code: 'NETWORK_FAILED',
         };
       } finally {
+        await buffer?.abort();
         clearInterval(keepaliveTimer);
         activeHttpControllers.delete(transferId);
       }

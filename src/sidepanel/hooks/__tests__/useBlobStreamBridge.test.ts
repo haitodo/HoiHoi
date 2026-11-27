@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PANEL_INSTANCE_ID } from '../../panel-instance';
-import { PORT_NAMES } from '@shared/constants';
+import { BUFFERED_VIDEO_MAX_BYTES, PORT_NAMES, VIDEO_BLOB_MAX_BYTES } from '@shared/constants';
 
 const hook = vi.hoisted(() => ({ cleanup: undefined as (() => void) | undefined }));
 vi.mock('react', () => ({ useEffect: (effect: () => (() => void)) => { hook.cleanup = effect(); } }));
@@ -51,6 +51,35 @@ describe('panel transfer isolation', () => {
       mediaMode: 'image', recipientPanelId: PANEL_INSTANCE_ID, tabId: 1, itemId: 'item_1',
       transferId: 'photo', url: 'https://cdn.v2ph.com/photos/example.jpg?signature=keep', maxBytes }, {}, response);
     return response;
+  }
+
+  function fetchVideo(maxBytes = VIDEO_BLOB_MAX_BYTES) {
+    const response = vi.fn();
+    messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL',
+      mediaMode: 'video', recipientPanelId: PANEL_INSTANCE_ID, tabId: 1, itemId: 'vid_1',
+      transferId: 'video', url: 'https://example.com/a.mp4', maxBytes }, {}, response);
+    return response;
+  }
+
+  function mockTemporaryMediaFile() {
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    const writer = {
+      write: vi.fn(async (chunk: Uint8Array<ArrayBuffer>) => { chunks.push(chunk); }),
+      close: vi.fn(async () => {}),
+      abort: vi.fn(async () => {}),
+    };
+    const file = {
+      createWritable: vi.fn(async () => writer),
+      getFile: vi.fn(async () => new Blob(chunks)),
+    };
+    const directory = {
+      getFileHandle: vi.fn(async () => file),
+      removeEntry: vi.fn(async () => {}),
+    };
+    vi.stubGlobal('navigator', {
+      storage: { getDirectory: async () => ({ getDirectoryHandle: async () => directory }) },
+    });
+    return { writer, directory };
   }
 
   it('fetches images with cookies and preserves their original bytes and MIME type', async () => {
@@ -121,17 +150,75 @@ describe('panel transfer isolation', () => {
     expect(response).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
   });
 
-  it('cancels a large HTTP response before buffering it', async () => {
+  it('saves a video above the memory limit from its first HTTP response', async () => {
+    const { writer, directory } = mockTemporaryMediaFile();
+    const chunk = new Uint8Array(1024 * 1024);
+    const lastByte = new Uint8Array([62]);
+    const totalBytes = BUFFERED_VIDEO_MAX_BYTES + lastByte.byteLength;
+    let remaining = BUFFERED_VIDEO_MAX_BYTES;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (remaining > 0) {
+          controller.enqueue(chunk);
+          remaining -= chunk.byteLength;
+        } else {
+          controller.enqueue(lastByte);
+          controller.close();
+        }
+      },
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(body, {
+      headers: { 'content-type': 'video/mp4', 'content-length': String(totalBytes) },
+    }));
+
+    const response = fetchVideo();
+    await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
+      ok: true, data: expect.objectContaining({ mode: 'object_url', objectUrl: 'blob:isolated', totalBytes }),
+    }));
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(writer.write).toHaveBeenLastCalledWith(lastByte);
+    expect(writer.close).toHaveBeenCalledOnce();
+    const blob = vi.mocked(URL.createObjectURL).mock.calls[0]![0] as Blob;
+    expect(blob.size).toBe(totalBytes);
+    expect(blob.type).toBe('video/mp4');
+    expect(directory.removeEntry).not.toHaveBeenCalled();
+
+    messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_REVOKE_OBJECT_URL',
+      objectUrl: 'blob:isolated' }, {}, vi.fn());
+    await vi.waitFor(() => expect(directory.removeEntry).toHaveBeenCalledOnce());
+  });
+
+  it('removes the temporary file when the video save is canceled during finalization', async () => {
+    const { writer, directory } = mockTemporaryMediaFile();
+    let finishFile!: () => void;
+    writer.close.mockImplementation(() => new Promise<void>((resolve) => { finishFile = resolve; }));
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), {
+      headers: { 'content-type': 'video/mp4' },
+    }));
+
+    const response = fetchVideo();
+    await vi.waitFor(() => expect(writer.close).toHaveBeenCalledOnce());
+    messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_ABORT_HTTP_FETCH',
+      transferId: 'video' }, {}, vi.fn());
+    finishFile();
+
+    await vi.waitFor(() => expect(response).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: 'USER_CANCELED' }),
+    ));
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:isolated');
+    expect(directory.removeEntry).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a response above the video size limit before opening a temporary file', async () => {
+    const { directory } = mockTemporaryMediaFile();
     const cancel = vi.fn();
     vi.mocked(fetch).mockResolvedValueOnce(new Response(new ReadableStream({ cancel }),
-      { headers: { 'content-type': 'video/mp4', 'content-length': '1000' } }));
-    const response = vi.fn();
-    messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL', mediaMode: 'video',
-      recipientPanelId: PANEL_INSTANCE_ID, tabId: 1, itemId: 'vid_1', transferId: 'one', url: 'https://example.com/a.mp4', maxBytes: 100 },
-    {}, response);
+      { headers: { 'content-type': 'video/mp4', 'content-length': String(VIDEO_BLOB_MAX_BYTES + 1) } }));
+    const response = fetchVideo();
     await vi.waitFor(() => expect(response).toHaveBeenCalled());
     expect(response).toHaveBeenCalledWith(expect.objectContaining({ ok: true, data: expect.objectContaining({ mode: 'direct_url_fallback' }) }));
     expect(cancel).toHaveBeenCalledOnce();
+    expect(directory.getFileHandle).not.toHaveBeenCalled();
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 });

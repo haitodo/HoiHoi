@@ -7,19 +7,23 @@ export interface CompletedMediaBuffer {
 }
 
 export interface MediaBuffer {
+  readonly byteLimit: number;
   write(chunk: Uint8Array): Promise<void>;
   finish(mimeType: string): Promise<CompletedMediaBuffer>;
   abort(): Promise<void>;
 }
 
 /** User-triggered only. OPFS scratch files avoid accumulating large videos in JS arrays. */
-export async function createMediaBuffer(maxBytes: number): Promise<MediaBuffer> {
+export async function createMediaBuffer(
+  maxBytes: number,
+  { useTemporaryFile = true }: { useTemporaryFile?: boolean } = {},
+): Promise<MediaBuffer> {
   let directory: FileSystemDirectoryHandle | undefined;
   let filename: string | undefined;
   let file: FileSystemFileHandle | undefined;
   let writer: FileSystemWritableFileStream | undefined;
   try {
-    if (typeof navigator !== 'undefined' && navigator.storage?.getDirectory) {
+    if (useTemporaryFile && typeof navigator !== 'undefined' && navigator.storage?.getDirectory) {
       const root = await navigator.storage.getDirectory();
       directory = await root.getDirectoryHandle('hoihoi-media', { create: true });
       filename = crypto.randomUUID();
@@ -43,6 +47,7 @@ export async function createMediaBuffer(maxBytes: number): Promise<MediaBuffer> 
   };
 
   return {
+    byteLimit,
     async write(chunk) {
       if (closed) throw new Error('保存先はすでに閉じられています');
       if (bytes + chunk.byteLength > byteLimit) {
@@ -59,7 +64,8 @@ export async function createMediaBuffer(maxBytes: number): Promise<MediaBuffer> 
       let blob: Blob;
       if (writer && file) {
         await writer.close();
-        blob = await file.getFile();
+        const savedFile = await file.getFile();
+        blob = savedFile.slice(0, savedFile.size, mimeType);
       } else {
         blob = new Blob(chunks, { type: mimeType });
         chunks = [];

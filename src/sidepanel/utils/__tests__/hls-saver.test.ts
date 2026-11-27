@@ -9,7 +9,7 @@ afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 const manifest = '#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST\n';
 function setup() {
-  const sink = { write: vi.fn(async () => {}), finish: vi.fn(async () => ({
+  const sink = { byteLimit: 1024, write: vi.fn(async () => {}), finish: vi.fn(async () => ({
     objectUrl: 'blob:hls', totalBytes: 4, dispose: vi.fn(async () => {}),
   })), abort: vi.fn(async () => {}) };
   vi.mocked(createMediaBuffer).mockResolvedValue(sink);
