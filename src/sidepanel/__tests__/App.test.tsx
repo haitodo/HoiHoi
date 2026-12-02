@@ -251,12 +251,12 @@ describe('side panel media views', () => {
     expect(localStorage.getItem('wic_video_sort_order')).toBe('resolution_asc');
   });
 
-  it('selects only ready videos in display order and resets the Shift anchor on mode and tab changes', () => {
+  it('selects downloadable videos in display order and resets the Shift anchor on mode and tab changes', () => {
     localStorage.setItem('wic_media_mode', 'video');
     localStorage.setItem('wic_video_sort_order', 'position_desc');
     const videos = [
       video(1, 'first.mp4', 20),
-      video(2, 'stream.m3u8', 20, { readiness: 'stream_manifest', deliveryType: 'adaptive_hls', format: 'hls' }),
+      video(2, 'stream.mpd', 20, { readiness: 'stream_manifest', deliveryType: 'adaptive_dash', format: 'dash' }),
       video(3, 'last.mp4', 20),
     ];
     render({ videos });
@@ -287,6 +287,31 @@ describe('side panel media views', () => {
       ['vid_1', 'video'], ['vid_1', 'video'], ['vid_3', 'video'],
     ]);
     expect(panel.selectAllVisible).toHaveBeenCalledTimes(2);
+  });
+
+  it('selects HLS videos individually and with the visible list, and queues them for saving', () => {
+    localStorage.setItem('wic_media_mode', 'video');
+    const hls = { readiness: 'stream_manifest', deliveryType: 'adaptive_hls', format: 'hls' } as const;
+    const videos = [
+      video(1, 'clip.m3u8', 20, hls),
+      video(2, 'clip.mp4', 20),
+      { ...video(3, 'live.m3u8', null, hls), isLive: true },
+    ];
+    render({ videos });
+
+    const [hlsCheckbox] = container.querySelectorAll<HTMLInputElement>('input[title="ダウンロード対象として選択"]');
+    expect(hlsCheckbox?.closest('.media-card')?.textContent).toContain('clip.m3u8');
+    act(() => hlsCheckbox!.click());
+    expect(panel.toggleSelection).toHaveBeenCalledWith('vid_1', 'video');
+
+    clickButton('表示中を全選択 (2件)');
+    expect(panel.selectAllVisible).toHaveBeenCalledWith(['vid_1', 'vid_2'], 'video');
+
+    clickButton('結合保存');
+    expect(panel.enqueueDownloads).toHaveBeenLastCalledWith(['vid_1']);
+    render({ videos, selectedVideoIds: ['vid_1', 'vid_2'] });
+    clickButton('ダウンロード (2)');
+    expect(panel.enqueueDownloads).toHaveBeenLastCalledWith(['vid_1', 'vid_2']);
   });
 
   it('automatically selects scanned images by default, and can be toggled off via checkbox', () => {

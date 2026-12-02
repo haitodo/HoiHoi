@@ -353,19 +353,6 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
             break;
           }
 
-          case 'PANEL_SAVE_ASSEMBLED_STREAM': {
-            const ok = await downloadManager.saveAssembledStream({
-              tabId,
-              itemId: message.itemId,
-              objectUrl: message.objectUrl,
-              sourceManifestUrl: message.sourceManifestUrl,
-              containerExtension: message.containerExtension,
-              totalBytes: message.totalBytes,
-            });
-            sendResponse({ ok });
-            break;
-          }
-
           case 'PANEL_REPORT_HTTP_FETCH_PROGRESS': {
             downloadManager.handleHttpFetchProgress(
               tabId,

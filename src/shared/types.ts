@@ -189,7 +189,7 @@ export type VideoDeliveryType =
   | 'drm_protected'   // EME / Widevine protected media (blocked)
   | 'restricted_host';// Policy-restricted hostname such as YouTube (blocked)
 
-/** Precondition gate state controlling whether a video variant can be selected and downloaded. */
+/** Distinguishes direct downloads, manifests that require processing, and blocked variants. */
 export type DownloadReadiness = 'ready' | 'stream_manifest' | 'blocked';
 
 /** Origin mechanism from which a video candidate was passively discovered. */
@@ -237,6 +237,7 @@ export interface RawVideoCandidateGroup {
   occurrenceKey: string;
   primaryUrl: string;
   domOrder: number;
+  filenameHint?: string;
   durationSec: number | null;
   isLive?: boolean;
   posterUrl?: string;
@@ -266,6 +267,7 @@ export interface VideoItem {
   selectedUrl: string;
   variants: VideoVariant[];
   sources: VideoDetectionSource[];
+  filenameHint?: string;
   durationSec: number | null;
   isLive?: boolean;
   posterUrl?: string;

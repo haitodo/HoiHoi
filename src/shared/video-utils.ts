@@ -8,6 +8,7 @@ import type {
   DownloadReadiness,
   VideoDeliveryType,
   VideoFormat,
+  VideoItem,
   VideoResolutionTier,
   VideoVariant,
   VideoVariantRole,
@@ -929,7 +930,18 @@ export function buildStreamCliCommand(
   return `ffmpeg -i "${escapedUrl}" -c copy "${cleanOut}.mp4"`;
 }
 
-// Re-export VideoVariant helper type check if needed
+export function canDownloadVideoVariant(variant: VideoVariant | undefined, isLive?: boolean): boolean {
+  if (!variant) return false;
+  return variant.readiness === 'ready' || (
+    variant.readiness === 'stream_manifest' && variant.format === 'hls' && !isLive &&
+    /^https?:\/\//i.test(variant.url)
+  );
+}
+
+export function isVideoSelectable(video: VideoItem): boolean {
+  return canDownloadVideoVariant(getActiveVideoVariant(video.variants, video.selectedUrl), video.isLive);
+}
+
 export function getActiveVideoVariant(
   variants: VideoVariant[],
   selectedUrl: string,

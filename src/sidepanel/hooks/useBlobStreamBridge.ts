@@ -15,6 +15,7 @@ import {
 import { inferVideoFormat, parseContentRangeTotalBytes } from '@shared/video-utils';
 import type { MediaMode } from '@shared/types';
 import { PANEL_INSTANCE_ID } from '../panel-instance';
+import { downloadAndAssembleHlsVod } from '../utils/hls-saver';
 import { createMediaBuffer, type MediaBuffer } from '../utils/media-buffer';
 
 const PROGRESS_REPORT_THROTTLE_MS = 250;
@@ -51,11 +52,11 @@ const trackedPanelObjectUrls = new Map<string, (() => Promise<void>) | undefined
  * Registers an ObjectURL created in Side Panel so Background can revoke it cleanly
  * via `PANEL_REVOKE_OBJECT_URL` as soon as `chrome.downloads` completes or cancels.
  */
-export function registerSidePanelObjectUrl(objectUrl: string, dispose?: () => Promise<void>): void {
+function registerSidePanelObjectUrl(objectUrl: string, dispose?: () => Promise<void>): void {
   trackedPanelObjectUrls.set(objectUrl, dispose);
 }
 
-export function releaseSidePanelObjectUrl(objectUrl: string): void {
+function releaseSidePanelObjectUrl(objectUrl: string): void {
   if (!trackedPanelObjectUrls.has(objectUrl)) return;
   const dispose = trackedPanelObjectUrls.get(objectUrl);
   trackedPanelObjectUrls.delete(objectUrl);
@@ -64,7 +65,7 @@ export function releaseSidePanelObjectUrl(objectUrl: string): void {
 }
 
 /**
- * On-demand receiver for authenticated HTTP media and large page-origin `blob:` videos.
+ * On-demand receiver for authenticated HTTP media, HLS, and large page-origin `blob:` videos.
  * Completely idle until the user clicks Download.
  * Reconstructs chunks into a native `Blob`, mints `blob:chrome-extension://...` via `URL.createObjectURL`,
  * and revokes it immediately after Chrome finishes or cancels the download.
@@ -93,6 +94,52 @@ export function useBlobStreamBridge(): void {
       try {
         chrome.runtime.sendMessage(msg).catch(() => {});
       } catch {}
+    };
+
+    const assembleHlsToObjectUrl = async (params: {
+      tabId: number;
+      itemId: string;
+      transferId: string;
+      url: string;
+    }): Promise<MessageResult<HttpMediaFetchResponse>> => {
+      const { tabId, itemId, transferId, url } = params;
+      const controller = new AbortController();
+      activeHttpControllers.set(transferId, controller);
+      let bytesReceived = 0;
+      let lastProgressAt = performance.now();
+      const keepaliveTimer = window.setInterval(() => {
+        reportHttpProgress(tabId, itemId, transferId, bytesReceived);
+      }, SW_KEEPALIVE_INTERVAL_MS);
+
+      try {
+        const { objectUrl, totalBytes, containerExtension, resolvedManifestUrl, dispose } = await downloadAndAssembleHlsVod({
+          tabId, manifestUrl: url, signal: controller.signal,
+          onProgress: (progress) => {
+            bytesReceived = progress.bytesReceived;
+            const now = performance.now();
+            if (now - lastProgressAt >= PROGRESS_REPORT_THROTTLE_MS) {
+              lastProgressAt = now;
+              reportHttpProgress(tabId, itemId, transferId, bytesReceived);
+            }
+          },
+        });
+        registerSidePanelObjectUrl(objectUrl, dispose);
+        if (controller.signal.aborted) {
+          releaseSidePanelObjectUrl(objectUrl);
+          controller.signal.throwIfAborted();
+        }
+        reportHttpProgress(tabId, itemId, transferId, totalBytes, totalBytes);
+        return { ok: true, data: {
+          mode: 'object_url', objectUrl, finalUrl: resolvedManifestUrl, totalBytes, containerExtension,
+          mimeType: containerExtension === '.mp4' ? 'video/mp4' : 'video/mp2t',
+        } };
+      } catch (error) {
+        if (controller.signal.aborted) return { ok: false, code: 'USER_CANCELED', error: 'キャンセルされました' };
+        return { ok: false, code: 'HLS_ASSEMBLY_FAILED', error: error instanceof Error ? error.message : String(error) };
+      } finally {
+        window.clearInterval(keepaliveTimer);
+        activeHttpControllers.delete(transferId);
+      }
     };
 
     const streamHttpMediaToObjectUrl = async (params: {
@@ -433,14 +480,8 @@ export function useBlobStreamBridge(): void {
       }
 
       if (message.type === 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL') {
-        void streamHttpMediaToObjectUrl({
-          mediaMode: message.mediaMode,
-          tabId: message.tabId,
-          itemId: message.itemId,
-          transferId: message.transferId,
-          url: message.url,
-          maxBytes: message.maxBytes,
-        }).then((result) => {
+        const transfer = message.assembleHls ? assembleHlsToObjectUrl(message) : streamHttpMediaToObjectUrl(message);
+        void transfer.then((result) => {
           sendResponse(result);
         });
         return true;

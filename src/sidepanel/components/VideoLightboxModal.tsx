@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ItemDownloadState, VideoItem } from '@shared/types';
 import {
+  canDownloadVideoVariant,
   formatByteSize,
   formatResolutionLabel,
   formatVideoDuration,
@@ -96,7 +97,7 @@ export const VideoLightboxModal: React.FC<VideoLightboxModalProps> = ({
     currentVideo.selectedUrl,
   );
   const selectedUrl = currentVideo.selectedUrl;
-  const canSelectAndSave = activeVariant?.readiness === 'ready';
+  const canSelectAndSave = canDownloadVideoVariant(activeVariant, currentVideo.isLive);
   const isDownloading =
     downloadState?.status === 'queued' ||
     downloadState?.status === 'starting' ||
@@ -457,7 +458,7 @@ export const VideoLightboxModal: React.FC<VideoLightboxModalProps> = ({
                   style={{ padding: '5px 12px', fontSize: 11 }}
                 >
                   <DownloadIcon size={12} />
-                  <span>動画を保存</span>
+                  <span>{activeVariant?.readiness === 'stream_manifest' ? '結合保存' : '動画を保存'}</span>
                 </button>
               )
             )}

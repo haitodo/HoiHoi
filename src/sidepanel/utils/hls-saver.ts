@@ -2,7 +2,6 @@ import { VIDEO_BLOB_MAX_BYTES } from '@shared/constants';
 import type { MessageResult } from '@shared/messages';
 import { parseHlsMediaPlaylist } from '@shared/video-utils';
 import { readTextLimited } from '@shared/response-utils';
-import { registerSidePanelObjectUrl } from '../hooks/useBlobStreamBridge';
 import { createMediaBuffer } from './media-buffer';
 
 export interface HlsStreamMergeProgress {
@@ -16,6 +15,7 @@ export interface AssembledHlsVodResult {
   containerExtension: '.mp4' | '.ts';
   totalBytes: number;
   resolvedManifestUrl: string;
+  dispose: () => Promise<void>;
 }
 
 const MAX_HLS_VOD_SEGMENTS = 800;
@@ -153,13 +153,11 @@ export async function downloadAndAssembleHlsVod(options: {
       });
     }
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (bytesReceived === 0) throw new Error('配信サーバーから動画データが返されませんでした');
     const result = await sink.finish(parsed.mimeType);
-    registerSidePanelObjectUrl(result.objectUrl, result.dispose);
-
     return {
-      objectUrl: result.objectUrl,
+      ...result,
       containerExtension: parsed.containerExtension,
-      totalBytes: bytesReceived,
       resolvedManifestUrl: activeManifestUrl,
     };
   } catch (error) {

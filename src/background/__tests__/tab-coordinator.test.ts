@@ -118,6 +118,61 @@ describe('scan startup', () => {
     })]);
   });
 
+  it('collects Gofile.date playlists across pages without opening the individual videos', async () => {
+    const { bootstrapTabScan } = await import('../tab-coordinator');
+    const { sessionStore } = await import('../session-store');
+    const url = 'https://gofile.date/abc123';
+    const videos = Array.from({ length: 21 }, (_, index) => ({
+      name: `動画 ${index + 1}.mp4`, isFolder: false, length: '12',
+      m3u8Url: `https://vid.vidly.me/video-${index + 1}/playlist.m3u8`,
+    }));
+    const currentVideo = { ...videos[0]!, fileUrl: videos[0]!.m3u8Url, m3u8Url: undefined };
+    const apiFetch = vi.fn(async (request: URL) => {
+      const data = request.pathname.endsWith('/getInfo')
+        ? { rules: { status: '0' }, info: { netDiskInfo: currentVideo, extraInfo: { externalLinks: 'def456' } } }
+        : {
+            total: 22,
+            list: request.searchParams.get('pageNo') === '1' ? videos.slice(0, 20) : [
+              videos[20], { ...videos[0], m3u8Url: 'https://vid.vidly.me.example.invalid/video.m3u8' },
+            ],
+          };
+      return Response.json({ code: 0, data: { data } });
+    });
+    vi.stubGlobal('fetch', apiFetch);
+    executeScript.mockResolvedValueOnce([{ result: true }]);
+
+    const scan = bootstrapTabScan({ ...tab, url } as chrome.tabs.Tab);
+    await vi.advanceTimersByTimeAsync(0);
+    finishInjection();
+    await scan;
+
+    expect(apiFetch.mock.calls.map(([request]) => request.searchParams.get('externalLinks')))
+      .toEqual(['abc123', 'def456', 'def456']);
+    expect(apiFetch.mock.calls[0]![0].searchParams.get('forceRedirect')).toBe('');
+    expect(apiFetch.mock.calls.slice(1).map(([request]) => request.searchParams.get('sortOrder')))
+      .toEqual(['2', '2']);
+    expect(sessionStore.getSnapshot(tab.id).videos).toEqual(videos.map((entry) => expect.objectContaining({
+      filenameHint: entry.name, primaryUrl: entry.m3u8Url, durationSec: 12,
+      variants: [expect.objectContaining({ format: 'hls', readiness: 'stream_manifest' })],
+    })));
+  });
+
+  it.each([false, true])('does not collect a protected Gofile.date listing (content view: %s)', async (viewReady) => {
+    const { bootstrapTabScan } = await import('../tab-coordinator');
+    const { sessionStore } = await import('../session-store');
+    const apiFetch = vi.fn(async () => Response.json({ code: 0, data: { rules: { status: '4' } } }));
+    vi.stubGlobal('fetch', apiFetch);
+    executeScript.mockResolvedValueOnce([{ result: viewReady }]);
+
+    const scan = bootstrapTabScan({ ...tab, url: 'https://gofile.date/abc123' } as chrome.tabs.Tab);
+    await vi.advanceTimersByTimeAsync(0);
+    finishInjection();
+    await scan;
+
+    expect(apiFetch).toHaveBeenCalledTimes(viewReady ? 1 : 0);
+    expect(sessionStore.getSnapshot(tab.id).videos).toEqual([]);
+  });
+
   it('injects immediately, times out stalled injection, and allows rescanning cleanly', async () => {
     const { bootstrapTabScan, triggerTabRescan } = await import('../tab-coordinator');
     const { sessionStore } = await import('../session-store');

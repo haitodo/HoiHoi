@@ -235,12 +235,12 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
         },
         {
           occurrenceKey: 'vid_manifest',
-          primaryUrl: 'https://media.example.com/stream.m3u8',
+          primaryUrl: 'https://media.example.com/stream.mpd',
           domOrder: 3,
           durationSec: null,
           variants: [
             {
-              url: 'https://media.example.com/stream.m3u8',
+              url: 'https://media.example.com/stream.mpd',
               role: 'network',
               source: 'network-resource',
               videoWidth: null,
@@ -258,7 +258,7 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
     await new Promise((r) => setTimeout(r, 20));
 
     const snap = sessionStore.getSnapshot(tabId);
-    // Manifest stream ('vid_2') is blocked cleanly at Readiness Gate without calling chrome.downloads
+    // DASH has no assembly path and remains blocked by the readiness gate.
     expect(snap.downloads['vid_2']?.status).toBe('failed');
     expect(snap.downloads['vid_2']?.errorCode).toBe('READINESS_GATE_BLOCKED');
 
@@ -373,9 +373,12 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
     expect(sessionStore.getSnapshot(tabId).downloads[itemId]?.status).toBe('completed');
   });
 
-  it('saves assembled HLS streams and revokes Side Panel ObjectURL upon completion', async () => {
+  it.each([
+    { filenameHint: undefined, expectedName: 'episode1.ts' },
+    { filenameHint: '撮影: 前編.mov', expectedName: '撮影_ 前編.ts' },
+  ])('saves an assembled HLS stream as $expectedName and revokes its ObjectURL', async ({ filenameHint, expectedName }) => {
     const tabId = 502;
-    sessionStore.resetSessionForNewPage(
+    const session = sessionStore.resetSessionForNewPage(
       tabId,
       'https://media.example.com/watch',
       'watching',
@@ -383,18 +386,32 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
     );
 
     const objectUrl = 'blob:chrome-extension://abcdef/assembled-123';
-    await manager.saveAssembledStream({
-      tabId,
-      itemId: 'vid_1',
-      objectUrl,
-      sourceManifestUrl: 'https://cdn.example.com/vod/episode1.m3u8',
-      containerExtension: '.ts',
-      totalBytes: 12_345_678,
+    const sourceManifestUrl = 'https://cdn.example.com/vod/master.m3u8';
+    sessionStore.mergeVideoCandidateGroups(tabId, session.scanEpoch, [{
+      occurrenceKey: 'stream', primaryUrl: sourceManifestUrl, domOrder: 1, filenameHint, durationSec: null,
+      variants: [{
+        url: sourceManifestUrl, source: 'site-listing', role: 'manifest-variant', videoWidth: null, videoHeight: null,
+      }],
+    }]);
+    const itemId = sessionStore.getSnapshot(tabId).videos[0]!.itemId;
+    const sendMessage = vi.mocked(chrome.runtime.sendMessage);
+    sendMessage.mockImplementation(async (message) => {
+      runtimeMessages.push(message);
+      return { ok: true, data: {
+        mode: 'object_url', objectUrl, containerExtension: '.ts', mimeType: 'video/mp2t',
+        totalBytes: 12_345_678, finalUrl: 'https://cdn.example.com/vod/episode1.m3u8',
+      } };
     });
+    manager.enqueue(tabId, [itemId], 'video-panel');
+    await vi.waitFor(() => expect(startedDownloads).toHaveLength(1));
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL', assembleHls: true, url: sourceManifestUrl,
+      recipientPanelId: 'video-panel', itemId,
+    }));
 
     expect(startedDownloads).toHaveLength(1);
     expect(startedDownloads[0]?.url).toBe(objectUrl);
-    expect(startedDownloads[0]?.filename).toBe('Stream Page/episode1.ts');
+    expect(startedDownloads[0]?.filename).toBe(`Stream Page/${expectedName}`);
 
     const dlId = startedDownloads[0]!.id;
     manager.handleDownloadDelta({
@@ -402,12 +419,50 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
       state: { current: 'complete', previous: 'in_progress' },
     });
 
-    expect(sessionStore.getSnapshot(tabId).downloads['vid_1']?.status).toBe('completed');
+    expect(sessionStore.getSnapshot(tabId).downloads[itemId]?.status).toBe('completed');
     expect(runtimeMessages).toContainEqual({
       channel: 'WIC_BG_TO_PANEL_RPC',
       type: 'PANEL_REVOKE_OBJECT_URL',
       objectUrl,
     });
+  });
+
+  it('limits HLS assembly to the video lane, cancels in-flight work, and never saves a playlist as a fallback', async () => {
+    const tabId = 615;
+    const session = sessionStore.resetSessionForNewPage(tabId, 'https://example.com/gallery', 'watching');
+    const urls = ['first', 'second', 'third'].map((name) => `https://media.example.com/${name}.m3u8`);
+    sessionStore.mergeVideoCandidateGroups(tabId, session.scanEpoch, urls.map((url, index) => ({
+      occurrenceKey: url, primaryUrl: url, domOrder: index, durationSec: 20,
+      variants: [{ url, source: 'site-listing', role: 'manifest-variant', videoWidth: null, videoHeight: null }],
+    })));
+    const ids = session.videos.map((video) => video.itemId);
+    const finish = new Map<string, (value: unknown) => void>();
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (message) => {
+      runtimeMessages.push(message);
+      if (message.type === 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL') {
+        return new Promise((resolve) => { finish.set(message.itemId, resolve); });
+      }
+      return { ok: true };
+    });
+    manager.enqueue(tabId, ids, 'video-panel');
+    await vi.waitFor(() => expect([...finish.keys()]).toEqual(ids.slice(0, 2)));
+    expect(session.downloads.get(ids[2]!)?.status).toBe('queued');
+
+    expect(await manager.cancelDownload(tabId, ids[0]!)).toBe(true);
+    expect(runtimeMessages).toContainEqual(expect.objectContaining({
+      type: 'PANEL_ABORT_HTTP_FETCH', recipientPanelId: 'video-panel',
+    }));
+    finish.get(ids[0]!)!({ ok: true, data: { mode: 'object_url', objectUrl: 'blob:late-hls' } });
+    await vi.waitFor(() => expect(finish.has(ids[2]!)).toBe(true));
+    expect(runtimeMessages).toContainEqual(expect.objectContaining({
+      type: 'PANEL_REVOKE_OBJECT_URL', objectUrl: 'blob:late-hls',
+    }));
+
+    finish.get(ids[1]!)!(undefined);
+    finish.get(ids[2]!)!({ ok: false, code: 'HLS_ASSEMBLY_FAILED', error: '配信サーバーが応答しません' });
+    await vi.waitFor(() => expect(session.downloads.get(ids[2]!)?.status).toBe('failed'));
+    expect(ids.map((id) => session.downloads.get(id)?.status)).toEqual(['canceled', 'failed', 'failed']);
+    expect(startedDownloads).toHaveLength(0);
   });
 
   it('streams Referer-protected HTTP video to ObjectURL with redirected filename and mid-stream cancel', async () => {

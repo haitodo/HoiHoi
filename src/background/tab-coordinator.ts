@@ -1,5 +1,6 @@
 import { CONTENT_SCANNER_SCRIPT_PATH } from '@shared/constants';
 import type { MessageResult } from '@shared/messages';
+import { collectGofileDateVideoGroups } from './gofile-date-videos';
 import { collectGofileVideoGroups } from './gofile-videos';
 import { refererRuleManager } from './referer-rules';
 import { sessionStore } from './session-store';
@@ -160,6 +161,13 @@ async function injectAndStartScanner(
         collectGofileVideoGroups(tabId, pageUrl),
         CONTENT_INJECT_TIMEOUT_MS,
         'Gofileの動画一覧の取得がタイムアウトしました',
+      ).catch(() => []);
+      if (isCurrentScan()) sessionStore.mergeVideoCandidateGroups(tabId, scanEpoch, groups, pageUrl);
+    } else if (pageUrl.startsWith('https://gofile.date/')) {
+      const groups = await withTimeout(
+        collectGofileDateVideoGroups(tabId, pageUrl),
+        CONTENT_INJECT_TIMEOUT_MS + CONTENT_START_TIMEOUT_MS,
+        'Gofile.dateの動画一覧の取得がタイムアウトしました',
       ).catch(() => []);
       if (isCurrentScan()) sessionStore.mergeVideoCandidateGroups(tabId, scanEpoch, groups, pageUrl);
     }

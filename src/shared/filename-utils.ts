@@ -325,6 +325,7 @@ export function buildSafeVideoDownloadFilename(options: {
   targetUrl: string;
   resolvedUrl?: string;
   contentDisposition?: string;
+  filenameHint?: string;
   domain?: string;
   pageTitle?: string;
   pageUrl?: string;
@@ -338,6 +339,7 @@ export function buildSafeVideoDownloadFilename(options: {
     targetUrl,
     resolvedUrl,
     contentDisposition,
+    filenameHint,
     domain,
     pageTitle,
     pageUrl,
@@ -359,9 +361,9 @@ export function buildSafeVideoDownloadFilename(options: {
   let rawStem = '';
   let rawExt = '';
 
-  const cdFilename = extractFilenameFromContentDisposition(contentDisposition);
-  if (cdFilename) {
-    const split = splitFilenameStemAndExt(cdFilename);
+  const suppliedFilename = extractFilenameFromContentDisposition(contentDisposition) || filenameHint;
+  if (suppliedFilename) {
+    const split = splitFilenameStemAndExt(suppliedFilename);
     rawStem = split.stem;
     rawExt = split.ext;
   } else {

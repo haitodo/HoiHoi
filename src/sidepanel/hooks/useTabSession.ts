@@ -11,12 +11,7 @@ import type {
   TabSessionSnapshot,
   VideoItem,
 } from '@shared/types';
-import {
-  downloadAndAssembleHlsVod,
-  type HlsStreamMergeProgress,
-} from '../utils/hls-saver';
 import { PANEL_INSTANCE_ID } from '../panel-instance';
-import { releaseSidePanelObjectUrl } from './useBlobStreamBridge';
 
 export function useTabSession(tabId: number | null) {
   const [snapshot, setSnapshot] = useState<TabSessionSnapshot | null>(null);
@@ -395,41 +390,6 @@ export function useTabSession(tabId: number | null) {
     [tabId, sendPanelMessage],
   );
 
-  const mergeAndSaveHlsStream = useCallback(
-    async (
-      itemId: string,
-      manifestUrl: string,
-      signal: AbortSignal,
-      onProgress?: (progress: HlsStreamMergeProgress) => void,
-    ): Promise<void> => {
-      if (tabId === null) {
-        throw new Error('対象タブが選択されていません');
-      }
-      const assembled = await downloadAndAssembleHlsVod({
-        tabId,
-        manifestUrl,
-        signal,
-        onProgress,
-      });
-      const msg: PanelToBackgroundMessage = {
-        channel: 'WIC_PANEL_TO_BG',
-        type: 'PANEL_SAVE_ASSEMBLED_STREAM',
-        tabId,
-        itemId,
-        objectUrl: assembled.objectUrl,
-        sourceManifestUrl: assembled.resolvedManifestUrl,
-        containerExtension: assembled.containerExtension,
-        totalBytes: assembled.totalBytes,
-      };
-      const res = await sendPanelMessage(msg);
-      if (!res?.ok) {
-        releaseSidePanelObjectUrl(assembled.objectUrl);
-        throw new Error(res && !res.ok ? res.error : '結合データの保存開始に失敗しました');
-      }
-    },
-    [tabId, sendPanelMessage],
-  );
-
   const enqueueDownloads = useCallback(
     async (itemIds: string[]) => {
       if (tabId === null || itemIds.length === 0) return;
@@ -523,7 +483,6 @@ export function useTabSession(tabId: number | null) {
     reportThumbDimensions,
     reportVideoMetadata,
     resolveHlsManifest,
-    mergeAndSaveHlsStream,
     enqueueDownloads,
     cancelDownload,
     saveCapturedFrame,

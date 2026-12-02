@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { CardSize, ItemDownloadState, VideoItem } from '@shared/types';
-import type { HlsStreamMergeProgress } from '../utils/hls-saver';
 import { ScrollEdgeControls } from './ScrollEdgeControls';
 import { VideoCard } from './VideoCard';
 
@@ -21,12 +20,6 @@ interface VideoGridProps {
     durationSec: number | null,
   ) => void;
   onResolveHlsManifest: (itemId: string, manifestUrl: string) => Promise<void>;
-  onMergeHlsStream?: (
-    itemId: string,
-    manifestUrl: string,
-    signal: AbortSignal,
-    onProgress: (progress: HlsStreamMergeProgress) => void,
-  ) => Promise<void>;
   onDownloadVideo: (itemId: string) => void;
   onCancelDownload: (itemId: string) => void;
   onOpenPreview?: (video: VideoItem) => void;
@@ -74,7 +67,6 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
   onSelectVariant,
   onReportVideoMetadata,
   onResolveHlsManifest,
-  onMergeHlsStream,
   onDownloadVideo,
   onCancelDownload,
   onOpenPreview,
@@ -209,12 +201,6 @@ export const VideoGrid: React.FC<VideoGridProps> = ({
                     }
                     onResolveHlsManifest={(manifestUrl) =>
                       onResolveHlsManifest(video.itemId, manifestUrl)
-                    }
-                    onMergeHlsStream={
-                      onMergeHlsStream
-                        ? (manifestUrl, signal, onProgress) =>
-                            onMergeHlsStream(video.itemId, manifestUrl, signal, onProgress)
-                        : undefined
                     }
                     onDownload={() => onDownloadVideo(video.itemId)}
                     onCancelDownload={() => onCancelDownload(video.itemId)}

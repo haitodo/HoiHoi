@@ -1,6 +1,6 @@
 import { useCallback, useId, useMemo, useState } from 'react';
 import type { ImageItem, TabSessionSnapshot, VideoItem } from '@shared/types';
-import { formatByteSize, getActiveVideoVariant } from '@shared/video-utils';
+import { formatByteSize, getActiveVideoVariant, isVideoSelectable } from '@shared/video-utils';
 import { isXProfilePhotoPage } from '@shared/x-photo-utils';
 import { DownloadFooter } from './components/DownloadFooter';
 import { EmptyOrStatusView } from './components/EmptyOrStatusView';
@@ -29,10 +29,6 @@ const EMPTY_IMAGES: ImageItem[] = [];
 const EMPTY_VIDEOS: VideoItem[] = [];
 const EMPTY_DOWNLOADS: TabSessionSnapshot['downloads'] = {};
 
-function isVideoSelectable(video: VideoItem): boolean {
-  return getActiveVideoVariant(video.variants, video.selectedUrl)?.readiness === 'ready';
-}
-
 export function App() {
   useBlobStreamBridge();
 
@@ -49,7 +45,6 @@ export function App() {
     reportThumbDimensions,
     reportVideoMetadata,
     resolveHlsManifest,
-    mergeAndSaveHlsStream,
     enqueueDownloads,
     cancelDownload,
     saveCapturedFrame,
@@ -190,7 +185,7 @@ export function App() {
     for (const v of rawVideos) {
       if (selectedVideoIds.has(v.itemId)) {
         const av = getActiveVideoVariant(v.variants, v.selectedUrl);
-        if (av?.fileSizeBytes) knownTotalBytes += av.fileSizeBytes;
+        if (av?.readiness === 'ready' && av.fileSizeBytes) knownTotalBytes += av.fileSizeBytes;
       }
     }
 
@@ -390,7 +385,6 @@ export function App() {
               onResolveHlsManifest={async (itemId, manifestUrl) => {
                 await resolveHlsManifest(itemId, manifestUrl);
               }}
-              onMergeHlsStream={mergeAndSaveHlsStream}
               onDownloadVideo={(itemId) => void enqueueDownloads([itemId])}
               onCancelDownload={(itemId) => void cancelDownload(itemId)}
               onOpenPreview={(video) => setPreviewVideoId(video.itemId)}

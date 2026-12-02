@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { downloadAndAssembleHlsVod } from '../hls-saver';
 import { createMediaBuffer } from '../media-buffer';
-import { registerSidePanelObjectUrl } from '../../hooks/useBlobStreamBridge';
 
 vi.mock('../media-buffer', () => ({ createMediaBuffer: vi.fn() }));
-vi.mock('../../hooks/useBlobStreamBridge', () => ({ registerSidePanelObjectUrl: vi.fn() }));
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 const manifest = '#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST\n';
@@ -19,7 +17,7 @@ function setup() {
 }
 
 describe('streamed HLS saving', () => {
-  it('writes segments in order and registers temporary-file cleanup with the download', async () => {
+  it('writes segments in order and returns temporary-file cleanup with the download', async () => {
     const { sink, fetcher } = setup();
     const result = await downloadAndAssembleHlsVod({ tabId: 0,
       manifestUrl: 'https://example.com/video.m3u8', signal: new AbortController().signal });
@@ -28,7 +26,7 @@ describe('streamed HLS saving', () => {
     ]);
     expect(sink.write).toHaveBeenCalledTimes(2);
     expect(result.totalBytes).toBe(4);
-    expect(registerSidePanelObjectUrl).toHaveBeenCalledWith('blob:hls', expect.any(Function));
+    expect(result.dispose).toBe((await sink.finish.mock.results[0]!.value).dispose);
     expect(sink.abort).not.toHaveBeenCalled();
   });
 

@@ -231,6 +231,7 @@ describe('SessionStore', () => {
         primaryUrl: 'https://media.example.com/live/master.m3u8',
         domOrder: 3,
         durationSec: null,
+        isLive: true,
         variants: [
           {
             url: 'https://media.example.com/live/master.m3u8',
@@ -252,7 +253,7 @@ describe('SessionStore', () => {
     // Automatically picks 1080p MP4
     expect(snap.videos[0]?.selectedUrl).toBe('https://media.example.com/clip_1080.mp4');
 
-    // Select image and select all videos -> HLS manifest (vid_2) MUST NOT be auto-selected!
+    // Select image and select all videos, excluding the known live stream.
     store.updateSelection(tabId, { mode: 'add_many', itemIds: ['item_1'] }, 'image');
     store.updateSelection(tabId, { mode: 'add_many', itemIds: ['vid_1', 'vid_2'] }, 'video');
 
@@ -265,6 +266,28 @@ describe('SessionStore', () => {
     snap = store.getSnapshot(tabId);
     expect(snap.selectedVideoIds).toEqual([]);
     expect(snap.selectedIds).toEqual(['item_1']);
+  });
+
+  it('keeps a selected HLS video across metadata updates and clears it when encryption is detected', () => {
+    const store = new SessionStore();
+    const tabId = 44;
+    const url = 'https://example.com/vod/master.m3u8';
+    store.mergeVideoCandidateGroups(tabId, 1, [{
+      occurrenceKey: url, primaryUrl: url, domOrder: 1, durationSec: null,
+      variants: [{ url, role: 'manifest-variant', source: 'site-listing', videoWidth: null, videoHeight: null }],
+    }]);
+    const itemId = store.getSnapshot(tabId).videos[0]!.itemId;
+    expect(store.updateSelection(tabId, { mode: 'toggle_one', itemId }, 'video')).toEqual([itemId]);
+    store.updateVideoMetadata(tabId, { url, durationSec: 25 });
+    expect(store.getSnapshot(tabId).selectedVideoIds).toEqual([itemId]);
+
+    const events = vi.fn();
+    store.onEvent(events);
+    store.applyParsedHlsManifest(tabId, itemId, url, '#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="key"');
+    expect(store.getSnapshot(tabId).selectedVideoIds).toEqual([]);
+    expect(events).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'EVENT_VIDEO_SELECTION_CHANGED', selectedVideoIds: [],
+    }));
   });
 
   it('merges 301-redirected CDN MP4 URLs via NetworkVideoSniffer without duplicating cards or downgrading HD', () => {

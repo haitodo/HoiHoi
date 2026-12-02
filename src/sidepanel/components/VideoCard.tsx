@@ -1,15 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { extractFilenameForSort } from '@shared/filename-utils';
 import type { CardSize, ItemDownloadState, VideoItem } from '@shared/types';
 import {
   buildStreamCliCommand,
+  canDownloadVideoVariant,
   extractResolutionHint,
   formatByteSize,
   formatVideoDuration,
   getActiveVideoVariant,
   getVideoResolutionTierFromVariant,
 } from '@shared/video-utils';
-import type { HlsStreamMergeProgress } from '../utils/hls-saver';
 import {
   CheckIcon,
   CopyIcon,
@@ -40,11 +40,6 @@ interface VideoCardProps {
     durationSec: number | null,
   ) => void;
   onResolveHlsManifest: (manifestUrl: string) => Promise<void>;
-  onMergeHlsStream?: (
-    manifestUrl: string,
-    signal: AbortSignal,
-    onProgress: (progress: HlsStreamMergeProgress) => void,
-  ) => Promise<void>;
   onDownload: () => void;
   onCancelDownload: () => void;
   onOpenPreview?: () => void;
@@ -61,7 +56,6 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   onSelectVariant,
   onReportVideoMetadata,
   onResolveHlsManifest,
-  onMergeHlsStream,
   onDownload,
   onCancelDownload,
   onOpenPreview,
@@ -69,20 +63,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const [posterError, setPosterError] = useState(false);
   const [copiedType, setCopiedType] = useState<'url' | 'cmd' | null>(null);
   const [resolvingHls, setResolvingHls] = useState(false);
-  const [hlsMergeProgress, setHlsMergeProgress] = useState<HlsStreamMergeProgress | null>(null);
-  const [hlsMergeError, setHlsMergeError] = useState<string | null>(null);
-  const hlsAbortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    return () => {
-      hlsAbortRef.current?.abort();
-    };
-  }, []);
 
   const activeVariant = getActiveVideoVariant(item.variants, item.selectedUrl);
   const selectedUrl = item.selectedUrl;
   const readiness = activeVariant?.readiness ?? 'blocked';
-  const canSelect = readiness === 'ready';
+  const canSelect = canDownloadVideoVariant(activeVariant, item.isLive);
   const canPreviewInline =
     readiness === 'ready' && !selectedUrl.startsWith('data:__WIC_LARGE');
 
@@ -112,7 +97,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const formatText = (activeVariant?.format || 'unknown').toUpperCase();
   const sizeText = formatByteSize(activeVariant?.fileSizeBytes);
   const durationText = formatVideoDuration(item.durationSec, item.isLive);
-  const displayBasename = extractFilenameForSort(selectedUrl) || 'video';
+  const displayBasename = item.filenameHint || extractFilenameForSort(selectedUrl) || 'video';
 
   const isDownloading =
     downloadState?.status === 'queued' ||
@@ -162,38 +147,6 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     } finally {
       setResolvingHls(false);
     }
-  };
-
-  const handleMergeHlsClick = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!onMergeHlsStream || hlsMergeProgress !== null) return;
-
-    const controller = new AbortController();
-    hlsAbortRef.current = controller;
-    setHlsMergeError(null);
-    setHlsMergeProgress({ completedSegments: 0, totalSegments: 0, bytesReceived: 0 });
-
-    try {
-      await onMergeHlsStream(selectedUrl, controller.signal, (progress) => {
-        setHlsMergeProgress(progress);
-      });
-    } catch (err) {
-      const isAbort =
-        (err instanceof DOMException && err.name === 'AbortError') || controller.signal.aborted;
-      if (!isAbort) {
-        setHlsMergeError(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (hlsAbortRef.current === controller) {
-        hlsAbortRef.current = null;
-      }
-      setHlsMergeProgress(null);
-    }
-  };
-
-  const handleCancelHlsMerge = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    hlsAbortRef.current?.abort();
   };
 
   const handleOpenOriginal = (e: React.MouseEvent) => {
@@ -541,7 +494,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           </div>
 
           {/* Block or Stream guidance notice */}
-          {readiness !== 'ready' && activeVariant?.blockReason && (
+          {!canSelect && activeVariant?.blockReason && (
             <div
               style={{
                 fontSize: 10,
@@ -574,7 +527,6 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               className="card-variant-select"
               value={selectedUrl}
               onChange={(e) => {
-                setHlsMergeError(null);
                 onSelectVariant(e.target.value);
               }}
               style={{ fontSize: 10, padding: '3px 5px' }}
@@ -598,53 +550,6 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                 );
               })}
             </select>
-          </div>
-        )}
-
-        {/* Live HLS Segment Merge Progress or Error */}
-        {(hlsMergeProgress !== null || hlsMergeError) && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 3,
-            }}
-          >
-            {hlsMergeProgress !== null && hlsMergeProgress.totalSegments > 0 && (
-              <div
-                style={{
-                  width: '100%',
-                  height: 4,
-                  backgroundColor: 'var(--color-bg-app)',
-                  borderRadius: 999,
-                  overflow: 'hidden',
-                }}
-              >
-                <div
-                  style={{
-                    width: `${Math.min(100, Math.round((hlsMergeProgress.completedSegments / hlsMergeProgress.totalSegments) * 100))}%`,
-                    height: '100%',
-                    backgroundColor: 'var(--color-primary-ring)',
-                    transition: 'width 0.2s ease',
-                  }}
-                />
-              </div>
-            )}
-            <div
-              style={{
-                fontSize: 10,
-                fontWeight: 600,
-                fontVariantNumeric: 'tabular-nums',
-                color: hlsMergeError ? 'var(--color-danger-text)' : 'var(--color-info-text)',
-              }}
-            >
-              {hlsMergeError
-                ? hlsMergeError
-                : hlsMergeProgress && hlsMergeProgress.totalSegments > 0
-                  ? `セグメント結合中: ${hlsMergeProgress.completedSegments}/${hlsMergeProgress.totalSegments} (${formatByteSize(hlsMergeProgress.bytesReceived) || '0 B'})`
-                  : 'プレイリストを解析中...'}
-            </div>
           </div>
         )}
 
@@ -717,18 +622,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             flexWrap: 'wrap',
           }}
         >
-          {hlsMergeProgress !== null ? (
-            <button
-              type="button"
-              className="card-action-btn variant-danger"
-              onClick={handleCancelHlsMerge}
-              style={{ flex: 1, padding: '4px 8px', fontSize: 11 }}
-              title="進行中のストリーム結合取得を中止します"
-            >
-              <StopIcon size={10} />
-              <span>結合中止</span>
-            </button>
-          ) : isDownloading ? (
+          {isDownloading ? (
             <button
               type="button"
               className="card-action-btn variant-danger"
@@ -752,11 +646,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             </button>
           ) : readiness === 'stream_manifest' ? (
             <>
-              {activeVariant?.format === 'hls' && onMergeHlsStream && !item.isLive && (
+              {canSelect && (
                 <button
                   type="button"
                   className="card-action-btn variant-primary-solid"
-                  onClick={handleMergeHlsClick}
+                  onClick={onDownload}
                   style={{ padding: '4px 7px', fontSize: 10 }}
                   title="非暗号化VODのHLSセグメントを取得・結合して単一ファイルに保存します"
                 >

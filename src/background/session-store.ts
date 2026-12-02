@@ -26,8 +26,8 @@ import type {
 import { inferImageFormat, pickBestVariantUrl } from '@shared/url-utils';
 import {
   classifyVideoDeliveryAndReadiness,
-  getActiveVideoVariant,
   inferVideoFormat,
+  isVideoSelectable,
   normalizeVideoUrlStem,
   parseHlsMasterPlaylist,
   pickBestVideoVariantUrl,
@@ -644,6 +644,7 @@ export class SessionStore {
           selectedUrl: group.primaryUrl,
           variants: [],
           sources: [],
+          filenameHint: group.filenameHint,
           durationSec: group.durationSec,
           isLive: group.isLive,
           posterUrl: group.posterUrl,
@@ -657,6 +658,10 @@ export class SessionStore {
         changed = true;
       } else {
         // Enrich metadata passively when DOM/OGP/JSON-LD supplements an earlier network entry
+        if (group.filenameHint && !video.filenameHint) {
+          video.filenameHint = group.filenameHint;
+          changed = true;
+        }
         if (group.durationSec && !video.durationSec) {
           video.durationSec = group.durationSec;
           changed = true;
@@ -755,31 +760,43 @@ export class SessionStore {
         if (video.selectedUrl !== selectedUrl) { video.selectedUrl = selectedUrl; changed = true; }
       }
 
-      // If currently selected video became blocked (e.g. DRM detected), clean up selection
-      const activeVar = getActiveVideoVariant(video.variants, video.selectedUrl);
-      if (activeVar && activeVar.readiness !== 'ready' && session.selectedVideoIds.has(video.itemId)) {
-        session.selectedVideoIds.delete(video.itemId);
-        changed = true;
-      }
-
       if (changed) {
         this.trackItemBytes(session, video);
         upsertedVideos.set(video.itemId, video);
       }
     }
 
-    if (upsertedVideos.size > 0) {
-      session.revision += 1;
-      session.dirty = true;
-      this.schedulePersist();
+    this.publishVideoChanges(session, Array.from(upsertedVideos.values()));
+  }
 
+  private publishVideoChanges(session: InternalTabSession, videos: VideoItem[]): void {
+    if (videos.length === 0) return;
+    let selectionChanged = false;
+    for (const video of videos) {
+      if (session.selectedVideoIds.has(video.itemId) && !isVideoSelectable(video)) {
+        session.selectedVideoIds.delete(video.itemId);
+        selectionChanged = true;
+      }
+    }
+    session.revision += 1;
+    session.dirty = true;
+    this.schedulePersist();
+    this.emitEvent({
+      channel: 'WIC_BG_TO_PANEL',
+      type: 'EVENT_VIDEOS_UPSERTED',
+      tabId: session.tabId,
+      revision: session.revision,
+      upsertedVideos: videos,
+      scanStatus: session.scanStatus,
+    });
+    if (selectionChanged) {
+      session.revision += 1;
       this.emitEvent({
         channel: 'WIC_BG_TO_PANEL',
-        type: 'EVENT_VIDEOS_UPSERTED',
-        tabId,
+        type: 'EVENT_VIDEO_SELECTION_CHANGED',
+        tabId: session.tabId,
         revision: session.revision,
-        upsertedVideos: Array.from(upsertedVideos.values()),
-        scanStatus: session.scanStatus,
+        selectedVideoIds: Array.from(session.selectedVideoIds),
       });
     }
   }
@@ -843,7 +860,6 @@ export class SessionStore {
     if (!session) return;
 
     const modifiedVideos: VideoItem[] = [];
-    let selectionChanged = false;
     const redirectTargets = session.redirectTargetsBySourceUrl.get(params.url);
 
     for (const video of session.videos) {
@@ -904,40 +920,11 @@ export class SessionStore {
         if (!video.manualVariantSelected) {
           video.selectedUrl = pickBestVideoVariantUrl(video.variants);
         }
-        const activeVar = getActiveVideoVariant(video.variants, video.selectedUrl);
-        if (activeVar && activeVar.readiness !== 'ready' && session.selectedVideoIds.has(video.itemId)) {
-          session.selectedVideoIds.delete(video.itemId);
-          selectionChanged = true;
-        }
         modifiedVideos.push(video);
       }
     }
 
-    if (modifiedVideos.length > 0) {
-      session.revision += 1;
-      session.dirty = true;
-      this.schedulePersist();
-
-      this.emitEvent({
-        channel: 'WIC_BG_TO_PANEL',
-        type: 'EVENT_VIDEOS_UPSERTED',
-        tabId,
-        revision: session.revision,
-        upsertedVideos: modifiedVideos,
-        scanStatus: session.scanStatus,
-      });
-
-      if (selectionChanged) {
-        session.revision += 1;
-        this.emitEvent({
-          channel: 'WIC_BG_TO_PANEL',
-          type: 'EVENT_VIDEO_SELECTION_CHANGED',
-          tabId,
-          revision: session.revision,
-          selectedVideoIds: Array.from(session.selectedVideoIds),
-        });
-      }
-    }
+    this.publishVideoChanges(session, modifiedVideos);
   }
 
   /**
@@ -1080,18 +1067,7 @@ export class SessionStore {
         if (!matchedVideo.manualVariantSelected) {
           matchedVideo.selectedUrl = pickBestVideoVariantUrl(matchedVideo.variants);
         }
-        session.revision += 1;
-        session.dirty = true;
-        this.schedulePersist();
-
-        this.emitEvent({
-          channel: 'WIC_BG_TO_PANEL',
-          type: 'EVENT_VIDEOS_UPSERTED',
-          tabId,
-          revision: session.revision,
-          upsertedVideos: [matchedVideo],
-          scanStatus: session.scanStatus,
-        });
+        this.publishVideoChanges(session, [matchedVideo]);
       }
       return;
     }
@@ -1183,18 +1159,7 @@ export class SessionStore {
       if (!video.manualVariantSelected && bestRetained) {
         video.selectedUrl = bestRetained.url;
       }
-      session.revision += 1;
-      session.dirty = true;
-      this.schedulePersist();
-
-      this.emitEvent({
-        channel: 'WIC_BG_TO_PANEL',
-        type: 'EVENT_VIDEOS_UPSERTED',
-        tabId,
-        revision: session.revision,
-        upsertedVideos: [video],
-        scanStatus: session.scanStatus,
-      });
+      this.publishVideoChanges(session, [video]);
     }
 
     return { addedCount, isDrmEncrypted: parsed.isDrmEncrypted };
@@ -1212,30 +1177,7 @@ export class SessionStore {
 
       video.selectedUrl = variantUrl;
       video.manualVariantSelected = true;
-      session.revision += 1;
-      session.dirty = true;
-      this.schedulePersist();
-
-      this.emitEvent({
-        channel: 'WIC_BG_TO_PANEL',
-        type: 'EVENT_VIDEOS_UPSERTED',
-        tabId,
-        revision: session.revision,
-        upsertedVideos: [video],
-        scanStatus: session.scanStatus,
-      });
-
-      if (variant.readiness !== 'ready' && session.selectedVideoIds.has(itemId)) {
-        session.selectedVideoIds.delete(itemId);
-        session.revision += 1;
-        this.emitEvent({
-          channel: 'WIC_BG_TO_PANEL',
-          type: 'EVENT_VIDEO_SELECTION_CHANGED',
-          tabId,
-          revision: session.revision,
-          selectedVideoIds: Array.from(session.selectedVideoIds),
-        });
-      }
+      this.publishVideoChanges(session, [video]);
       return true;
     }
 
@@ -1289,20 +1231,7 @@ export class SessionStore {
         }
       }
 
-      if (modifiedVideos.length > 0) {
-        session.revision += 1;
-        session.dirty = true;
-        this.schedulePersist();
-
-        this.emitEvent({
-          channel: 'WIC_BG_TO_PANEL',
-          type: 'EVENT_VIDEOS_UPSERTED',
-          tabId,
-          revision: session.revision,
-          upsertedVideos: modifiedVideos,
-          scanStatus: session.scanStatus,
-        });
-      }
+      this.publishVideoChanges(session, modifiedVideos);
       return true;
     }
 
@@ -1355,9 +1284,7 @@ export class SessionStore {
     if (isVideoMode) {
       const canSelectVideo = (id: string): boolean => {
         const video = session.videoById.get(id);
-        if (!video) return false;
-        const activeVar = getActiveVideoVariant(video.variants, video.selectedUrl);
-        return Boolean(activeVar && activeVar.readiness === 'ready');
+        return !!video && isVideoSelectable(video);
       };
 
       switch (mutation.mode) {

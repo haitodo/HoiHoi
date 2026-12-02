@@ -19,7 +19,7 @@ describe('panel transfer isolation', () => {
 
   beforeEach(() => {
     connections = event(); messages = event();
-    vi.stubGlobal('window', { setInterval });
+    vi.stubGlobal('window', { setInterval, clearInterval });
     vi.stubGlobal('chrome', { runtime: { onConnect: connections, onMessage: messages, sendMessage: vi.fn(async () => {}) } });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2, 3]),
       { headers: { 'content-type': 'video/mp4', 'content-length': '3' } })));
@@ -98,6 +98,31 @@ describe('panel transfer isolation', () => {
     messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_REVOKE_OBJECT_URL',
       objectUrl: 'blob:isolated' }, {}, vi.fn());
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:isolated');
+  });
+
+  it('assembles an HLS request into one video and disposes it after the download', async () => {
+    const { directory } = mockTemporaryMediaFile();
+    const manifestUrl = 'https://example.com/video.m3u8';
+    const manifest = '#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST';
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(manifest))
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2])))
+      .mockResolvedValueOnce(new Response(new Uint8Array([3, 4])));
+    const response = vi.fn();
+    expect(messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL',
+      mediaMode: 'video', recipientPanelId: PANEL_INSTANCE_ID, tabId: 1, itemId: 'vid_1', transferId: 'hls',
+      url: manifestUrl, maxBytes: VIDEO_BLOB_MAX_BYTES, assembleHls: true }, {}, response)).toEqual([true]);
+
+    await vi.waitFor(() => expect(response).toHaveBeenCalledWith({ ok: true, data: {
+      mode: 'object_url', objectUrl: 'blob:isolated', finalUrl: manifestUrl, mimeType: 'video/mp2t',
+      totalBytes: 4, containerExtension: '.ts',
+    } }));
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([manifestUrl, 'https://example.com/a.ts', 'https://example.com/b.ts']);
+    const blob = vi.mocked(URL.createObjectURL).mock.calls[0]![0] as Blob;
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+    messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_REVOKE_OBJECT_URL',
+      objectUrl: 'blob:isolated' }, {}, vi.fn());
+    expect(directory.removeEntry).toHaveBeenCalledOnce();
   });
 
   it.each([

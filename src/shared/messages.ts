@@ -224,6 +224,7 @@ export type HttpMediaFetchResponse =
       mimeType: string;
       totalBytes: number;
       contentDisposition?: string;
+      containerExtension?: '.mp4' | '.ts';
     }
   | {
       mode: 'direct_url_fallback';
@@ -250,6 +251,7 @@ type PanelInternalCommand =
       transferId: string;
       url: string;
       maxBytes: number;
+      assembleHls?: true;
     }
   | {
       channel: 'WIC_BG_TO_PANEL_RPC';
@@ -353,16 +355,6 @@ type PanelCommand =
       dataUrl: string;
       sourceVideoUrl: string;
       timestampSec: number;
-    }
-  | {
-      channel: 'WIC_PANEL_TO_BG';
-      type: 'PANEL_SAVE_ASSEMBLED_STREAM';
-      tabId: number;
-      itemId: string;
-      objectUrl: string;
-      sourceManifestUrl: string;
-      containerExtension: '.mp4' | '.ts';
-      totalBytes: number;
     }
   | {
       channel: 'WIC_PANEL_TO_BG';

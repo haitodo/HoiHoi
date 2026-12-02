@@ -2,7 +2,7 @@ import { extractFilenameForSort } from '@shared/filename-utils';
 import type { FilterState, ImageItem, SortOrder, VideoFilterState, VideoItem, VideoSortOrder } from '@shared/types';
 import { extractResolutionHint, getActiveVideoVariant, matchesMinResolutionTier } from '@shared/video-utils';
 
-type MediaItem = Pick<ImageItem, 'itemId' | 'selectedUrl' | 'firstSeenOrder'>;
+type MediaItem = Pick<ImageItem, 'itemId' | 'selectedUrl' | 'firstSeenOrder'> & Pick<VideoItem, 'filenameHint'>;
 
 const filenameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -48,7 +48,7 @@ function sortByCommonOrder<T extends MediaItem>(
       return items.sort((a, b) => compareFirstSeen(b, a));
     case 'filename_asc':
     case 'filename_desc':
-      return sortByKey(items, (item) => extractFilenameForSort(item.selectedUrl), (a, b) =>
+      return sortByKey(items, (item) => item.filenameHint || extractFilenameForSort(item.selectedUrl), (a, b) =>
         order === 'filename_asc' ? filenameCollator.compare(a, b) : filenameCollator.compare(b, a),
       );
     case 'selected_first':
@@ -155,6 +155,7 @@ export function getVideoView(
 
   const matched = videos.filter((video) => {
     if (query && !video.selectedUrl.toLowerCase().includes(query) &&
+      !video.filenameHint?.toLowerCase().includes(query) &&
       !extractFilenameForSort(video.selectedUrl).toLowerCase().includes(query)) return false;
 
     const variant = needsVariant ? getActiveVideoVariant(video.variants, video.selectedUrl) : undefined;
