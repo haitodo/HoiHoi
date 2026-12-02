@@ -202,6 +202,7 @@ export type VideoDetectionSource =
   | 'meta-ogp'
   | 'json-ld'
   | 'script-embed'
+  | 'site-listing'
   | 'network-resource'
   | 'network-header';
 

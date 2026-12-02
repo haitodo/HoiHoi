@@ -94,6 +94,30 @@ describe('scan startup', () => {
     expect(sessionStore.getSnapshot(tab.id).pageUrl).toBe(nextTab.url);
   });
 
+  it('adds original Gofile files to the ordinary scan before media playback', async () => {
+    const { bootstrapTabScan } = await import('../tab-coordinator');
+    const { sessionStore } = await import('../session-store');
+    const url = 'https://gofile.io/d/example';
+    const link = 'https://file-ap-tyo-4.gofile.io/download/web/file-1/1%20%E5%8B%95%E7%94%BB.mov';
+    const thumbnail = 'https://store10.gofile.io/download/web/file-1/thumb_abc123';
+    executeScript.mockResolvedValueOnce([{ result: [
+      { id: 'file-1', name: '1 動画.mov', link, mimetype: 'video/quicktime', size: 411_618, thumbnail },
+      { id: 'file-2', name: 'video.mp4', link: link.replace('gofile.io', 'gofile.io.example.invalid'), mimetype: 'video/mp4' },
+    ] }]);
+    const scan = bootstrapTabScan({ ...tab, url } as chrome.tabs.Tab);
+    await vi.advanceTimersByTimeAsync(0);
+    finishInjection();
+    await scan;
+
+    expect(executeScript).toHaveBeenLastCalledWith(expect.objectContaining({
+      target: { tabId: tab.id }, world: 'MAIN', args: [url, 'example', expect.any(Number)],
+    }));
+    expect(sessionStore.getSnapshot(tab.id).videos).toEqual([expect.objectContaining({
+      primaryUrl: link, selectedUrl: link, posterUrl: thumbnail,
+      variants: [expect.objectContaining({ format: 'mov', readiness: 'ready', fileSizeBytes: 411_618 })],
+    })]);
+  });
+
   it('injects immediately, times out stalled injection, and allows rescanning cleanly', async () => {
     const { bootstrapTabScan, triggerTabRescan } = await import('../tab-coordinator');
     const { sessionStore } = await import('../session-store');

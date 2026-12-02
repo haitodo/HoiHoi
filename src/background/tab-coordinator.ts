@@ -1,5 +1,6 @@
 import { CONTENT_SCANNER_SCRIPT_PATH } from '@shared/constants';
 import type { MessageResult } from '@shared/messages';
+import { collectGofileVideoGroups } from './gofile-videos';
 import { refererRuleManager } from './referer-rules';
 import { sessionStore } from './session-store';
 
@@ -123,7 +124,7 @@ function startTabScan(tabId: number, pageUrl: string, pageTitle?: string): Promi
     scanEpoch = sessionStore.resetSessionForNewPage(tabId, pageUrl, 'scanning', pageTitle).scanEpoch;
   }
 
-  const start = injectAndStartScanner(tabId, scanEpoch).finally(() => pendingScanStarts.delete(tabId));
+  const start = injectAndStartScanner(tabId, scanEpoch, pageUrl).finally(() => pendingScanStarts.delete(tabId));
   pendingScanStarts.set(tabId, start);
   return start;
 }
@@ -131,6 +132,7 @@ function startTabScan(tabId: number, pageUrl: string, pageTitle?: string): Promi
 async function injectAndStartScanner(
   tabId: number,
   scanEpoch: number,
+  pageUrl: string,
 ): Promise<boolean> {
   const isCurrentScan = () => {
     const session = sessionStore.getSession(tabId);
@@ -153,6 +155,14 @@ async function injectAndStartScanner(
 
     sessionStore.announceSnapshot(tabId);
     void chrome.runtime.sendMessage({ type: 'HOIHOI_SCANNER_READY', tabId }).catch(() => {});
+    if (pageUrl.startsWith('https://gofile.io/d/')) {
+      const groups = await withTimeout(
+        collectGofileVideoGroups(tabId, pageUrl),
+        CONTENT_INJECT_TIMEOUT_MS,
+        'Gofileの動画一覧の取得がタイムアウトしました',
+      ).catch(() => []);
+      if (isCurrentScan()) sessionStore.mergeVideoCandidateGroups(tabId, scanEpoch, groups, pageUrl);
+    }
     return true;
   };
 

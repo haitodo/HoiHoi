@@ -3,6 +3,7 @@ import {
   LIKELY_VIDEO_PATH_EXTENSIONS,
   RESTRICTED_VIDEO_DOMAINS,
 } from './constants';
+import { isGofileThumbnailUrl } from './gofile';
 import type {
   DownloadReadiness,
   VideoDeliveryType,
@@ -132,6 +133,7 @@ export function isSegmentChunkNoiseUrl(urlStr: string): boolean {
  * Determines whether a URL (from `<a href>` or `PerformanceResourceTiming`) is likely a video asset or manifest.
  */
 export function isLikelyVideoUrl(urlStr: string, mimeHint?: string): boolean {
+  if (isGofileThumbnailUrl(urlStr)) return false;
   if (mimeHint && mimeHint.toLowerCase().startsWith('video/')) {
     return true;
   }

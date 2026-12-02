@@ -1,3 +1,4 @@
+import { isGofileThumbnailUrl } from '@shared/gofile';
 import {
   inferVideoFormat,
   isKnownAdOrTrackerVideoUrl,
@@ -114,6 +115,7 @@ export class NetworkVideoSniffer {
       : details.url;
 
     if (
+      isGofileThumbnailUrl(normalizedUrl) ||
       isSegmentChunkNoiseUrl(normalizedUrl) ||
       isKnownAdOrTrackerVideoUrl(normalizedUrl)
     ) {
@@ -160,6 +162,7 @@ export class NetworkVideoSniffer {
     for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
       const prev: string | undefined = this.redirectSources.get(details.tabId)?.get(cursor);
       if (!prev || visited.has(prev)) break;
+      if (isGofileThumbnailUrl(prev)) return;
       visited.add(prev);
       redirectChainUrls.push(prev);
       cursor = prev;

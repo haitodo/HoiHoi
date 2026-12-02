@@ -1,5 +1,6 @@
 import type { RawVideoCandidateGroup } from '@shared/types';
 import { MAX_VIDEOS_PER_TAB } from '@shared/constants';
+import { isGofileThumbnailUrl } from '@shared/gofile';
 import {
   isKnownAdOrTrackerVideoUrl,
   isLikelyVideoUrl,
@@ -36,7 +37,7 @@ export function createNetworkMediaObserver(
     const resolved = resolveAndValidateVideoUrl(rawUrl, ctx.baseUri);
     if (!resolved || seenUrls.has(resolved)) return null;
 
-    if (isSegmentChunkNoiseUrl(resolved) || isKnownAdOrTrackerVideoUrl(resolved)) {
+    if (isGofileThumbnailUrl(resolved) || isSegmentChunkNoiseUrl(resolved) || isKnownAdOrTrackerVideoUrl(resolved)) {
       return null;
     }
 

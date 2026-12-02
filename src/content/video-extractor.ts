@@ -3,6 +3,7 @@ import {
   LAZY_SRC_ATTR_ALLOWLIST,
   LAZY_VIDEO_SRC_ATTR_ALLOWLIST,
 } from '@shared/constants';
+import { isGofileThumbnailUrl } from '@shared/gofile';
 import type {
   RawCandidateGroup,
   RawVideoCandidateGroup,
@@ -214,7 +215,7 @@ export function extractFromVideoElement(
   ) => {
     if (!rawUrl) return;
     const valid = resolveAndValidateVideoUrl(rawUrl, baseUri);
-    if (!valid || isSegmentChunkNoiseUrl(valid) || isKnownAdOrTrackerVideoUrl(valid)) return;
+    if (!valid || isGofileThumbnailUrl(valid) || isSegmentChunkNoiseUrl(valid) || isKnownAdOrTrackerVideoUrl(valid)) return;
 
     const resHint = extractResolutionHint(descriptor ? `${descriptor} ${valid}` : valid);
     const effectiveDescriptor = descriptor || resHint?.descriptor;
@@ -424,7 +425,7 @@ export function extractFromVideoLinkOrLazyElement(
     const rawVal = el.getAttribute(attr);
     if (!rawVal) continue;
     const resolved = resolveAndValidateVideoUrl(rawVal, baseUri);
-    if (resolved && !isSegmentChunkNoiseUrl(resolved) && !isKnownAdOrTrackerVideoUrl(resolved)) {
+    if (resolved && !isGofileThumbnailUrl(resolved) && !isSegmentChunkNoiseUrl(resolved) && !isKnownAdOrTrackerVideoUrl(resolved)) {
       // Ensure generic attributes like data-stream actually look like a video URL
       if (
         attr === 'data-mp4' ||
