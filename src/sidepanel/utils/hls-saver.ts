@@ -18,8 +18,6 @@ export interface AssembledHlsVodResult {
   dispose: () => Promise<void>;
 }
 
-const MAX_HLS_VOD_SEGMENTS = 800;
-
 async function fetchManifestText(
   tabId: number,
   url: string,
@@ -94,12 +92,6 @@ export async function downloadAndAssembleHlsVod(options: {
 
   if (parsed.segmentUrls.length === 0) {
     throw new Error('プレイリスト内に有効な動画セグメントが見つかりませんでした');
-  }
-
-  if (parsed.segmentUrls.length > MAX_HLS_VOD_SEGMENTS) {
-    throw new Error(
-      `セグメント数が上限（${MAX_HLS_VOD_SEGMENTS}件 / 検出:${parsed.segmentUrls.length}件）を超えています。yt-dlp コマンドをご利用ください`,
-    );
   }
 
   const orderedUrls = parsed.initSegmentUrl
