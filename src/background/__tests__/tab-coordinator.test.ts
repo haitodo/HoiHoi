@@ -12,6 +12,20 @@ const sendToTab = vi.fn(async (_tabId: number, _message: BackgroundToContentMess
 const executeScript = vi.fn();
 const sendToPanel = vi.fn(async () => {});
 const saveSessions = vi.fn(async () => {});
+const detailsEndpoint = 'https://mpnxcr.gofile.mov/app-api/flow/land-page/getInfo';
+const landingDomains = ['gofile.date', 'gofile.diy', 'gofile.guru', 'stream.example.org'];
+
+function showLandingPage(url: string, resources: string[], statusPage = false) {
+  vi.stubGlobal('location', new URL(url));
+  vi.stubGlobal('document', {
+    readyState: 'complete',
+    querySelector: (selector: string) => (selector.startsWith(statusPage ? 'main.status-page' : 'main.landing-content') ? {} : null),
+  });
+  vi.spyOn(performance, 'getEntriesByType').mockReturnValue(resources.map((name) => ({
+    name, initiatorType: 'fetch',
+  }) as PerformanceResourceTiming));
+  executeScript.mockImplementationOnce(async ({ func, args }) => [{ result: await func(...args) }]);
+}
 
 describe('scan startup', () => {
   let finishInjection: () => void;
@@ -36,6 +50,7 @@ describe('scan startup', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('shares pending injection and allows a new scan while traversal is still in progress', async () => {
@@ -118,10 +133,10 @@ describe('scan startup', () => {
     })]);
   });
 
-  it('collects Gofile.date playlists across pages without opening the individual videos', async () => {
+  it.each(landingDomains)('collects videos across pages with the same listing API on %s', async (domain) => {
     const { bootstrapTabScan } = await import('../tab-coordinator');
     const { sessionStore } = await import('../session-store');
-    const url = 'https://gofile.date/abc123';
+    const url = `https://${domain}/abc123`;
     const videos = Array.from({ length: 21 }, (_, index) => ({
       name: `動画 ${index + 1}.mp4`, isFolder: false, length: '12',
       m3u8Url: `https://vid.vidly.me/video-${index + 1}/playlist.m3u8`,
@@ -139,7 +154,7 @@ describe('scan startup', () => {
       return Response.json({ code: 0, data: { data } });
     });
     vi.stubGlobal('fetch', apiFetch);
-    executeScript.mockResolvedValueOnce([{ result: true }]);
+    showLandingPage(url, [`${detailsEndpoint}?domain=${domain}&externalLinks=abc123&forceRedirect=`]);
 
     const scan = bootstrapTabScan({ ...tab, url } as chrome.tabs.Tab);
     await vi.advanceTimersByTimeAsync(0);
@@ -148,6 +163,8 @@ describe('scan startup', () => {
 
     expect(apiFetch.mock.calls.map(([request]) => request.searchParams.get('externalLinks')))
       .toEqual(['abc123', 'def456', 'def456']);
+    expect(apiFetch.mock.calls.map(([request]) => request.searchParams.get('domain')))
+      .toEqual([domain, domain, domain]);
     expect(apiFetch.mock.calls[0]![0].searchParams.get('forceRedirect')).toBe('');
     expect(apiFetch.mock.calls.slice(1).map(([request]) => request.searchParams.get('sortOrder')))
       .toEqual(['2', '2']);
@@ -157,20 +174,41 @@ describe('scan startup', () => {
     })));
   });
 
-  it.each([false, true])('does not collect a protected Gofile.date listing (content view: %s)', async (viewReady) => {
+  it.each([false, true])('does not collect a protected listing (content view: %s)', async (viewReady) => {
     const { bootstrapTabScan } = await import('../tab-coordinator');
     const { sessionStore } = await import('../session-store');
     const apiFetch = vi.fn(async () => Response.json({ code: 0, data: { rules: { status: '4' } } }));
     vi.stubGlobal('fetch', apiFetch);
-    executeScript.mockResolvedValueOnce([{ result: viewReady }]);
+    const url = 'https://gofile.guru/abc123';
+    showLandingPage(url, [`${detailsEndpoint}?domain=gofile.guru&externalLinks=abc123&forceRedirect=`], !viewReady);
 
-    const scan = bootstrapTabScan({ ...tab, url: 'https://gofile.date/abc123' } as chrome.tabs.Tab);
+    const scan = bootstrapTabScan({ ...tab, url } as chrome.tabs.Tab);
     await vi.advanceTimersByTimeAsync(0);
     finishInjection();
     await scan;
 
     expect(apiFetch).toHaveBeenCalledTimes(viewReady ? 1 : 0);
     expect(sessionStore.getSnapshot(tab.id).videos).toEqual([]);
+  });
+
+  it('does not call the listing API based on matching page markup alone or an unrelated request', async () => {
+    const { bootstrapTabScan } = await import('../tab-coordinator');
+    const apiFetch = vi.fn();
+    vi.stubGlobal('fetch', apiFetch);
+    const url = 'https://stream.example.org/abc123';
+    showLandingPage(url, [
+      `${detailsEndpoint}?domain=other.example.org&externalLinks=abc123&forceRedirect=`,
+      `${detailsEndpoint}?domain=stream.example.org&externalLinks=old456&forceRedirect=`,
+      `${detailsEndpoint}?domain=stream.example.org&externalLinks=abc123&forceRedirect=&password=example`,
+      `https://other.example.org/app-api/flow/land-page/getInfo?domain=stream.example.org&externalLinks=abc123&forceRedirect=`,
+    ]);
+
+    const scan = bootstrapTabScan({ ...tab, url } as chrome.tabs.Tab);
+    await vi.advanceTimersByTimeAsync(0);
+    finishInjection();
+    await scan;
+
+    expect(apiFetch).not.toHaveBeenCalled();
   });
 
   it('injects immediately, times out stalled injection, and allows rescanning cleanly', async () => {

@@ -1,6 +1,6 @@
 import { CONTENT_SCANNER_SCRIPT_PATH } from '@shared/constants';
 import type { MessageResult } from '@shared/messages';
-import { collectGofileDateVideoGroups } from './gofile-date-videos';
+import { collectGofileLandingVideoGroups } from './gofile-landing-videos';
 import { collectGofileVideoGroups } from './gofile-videos';
 import { refererRuleManager } from './referer-rules';
 import { sessionStore } from './session-store';
@@ -156,21 +156,13 @@ async function injectAndStartScanner(
 
     sessionStore.announceSnapshot(tabId);
     void chrome.runtime.sendMessage({ type: 'HOIHOI_SCANNER_READY', tabId }).catch(() => {});
-    if (pageUrl.startsWith('https://gofile.io/d/')) {
-      const groups = await withTimeout(
-        collectGofileVideoGroups(tabId, pageUrl),
-        CONTENT_INJECT_TIMEOUT_MS,
-        'Gofileの動画一覧の取得がタイムアウトしました',
-      ).catch(() => []);
-      if (isCurrentScan()) sessionStore.mergeVideoCandidateGroups(tabId, scanEpoch, groups, pageUrl);
-    } else if (pageUrl.startsWith('https://gofile.date/')) {
-      const groups = await withTimeout(
-        collectGofileDateVideoGroups(tabId, pageUrl),
-        CONTENT_INJECT_TIMEOUT_MS + CONTENT_START_TIMEOUT_MS,
-        'Gofile.dateの動画一覧の取得がタイムアウトしました',
-      ).catch(() => []);
-      if (isCurrentScan()) sessionStore.mergeVideoCandidateGroups(tabId, scanEpoch, groups, pageUrl);
-    }
+    const isGofileFolder = pageUrl.startsWith('https://gofile.io/d/');
+    const groups = await withTimeout(
+      isGofileFolder ? collectGofileVideoGroups(tabId, pageUrl) : collectGofileLandingVideoGroups(tabId, pageUrl),
+      isGofileFolder ? CONTENT_INJECT_TIMEOUT_MS : CONTENT_INJECT_TIMEOUT_MS + CONTENT_START_TIMEOUT_MS,
+      '動画一覧の取得がタイムアウトしました',
+    ).catch(() => []);
+    if (isCurrentScan()) sessionStore.mergeVideoCandidateGroups(tabId, scanEpoch, groups, pageUrl);
     return true;
   };
 
