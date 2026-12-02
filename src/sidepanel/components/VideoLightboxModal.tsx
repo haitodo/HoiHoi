@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isDownloadActive, isDownloadSaved } from '@shared/download-state';
 import type { ItemDownloadState, VideoItem } from '@shared/types';
 import {
   canDownloadVideoVariant,
@@ -98,10 +99,8 @@ export const VideoLightboxModal: React.FC<VideoLightboxModalProps> = ({
   );
   const selectedUrl = currentVideo.selectedUrl;
   const canSelectAndSave = canDownloadVideoVariant(activeVariant, currentVideo.isLive);
-  const isDownloading =
-    downloadState?.status === 'queued' ||
-    downloadState?.status === 'starting' ||
-    downloadState?.status === 'in_progress';
+  const isDownloading = isDownloadActive(downloadState);
+  const isSaved = isDownloadSaved(downloadState, selectedUrl);
 
   const resLabel = formatResolutionLabel(
     activeVariant?.videoWidth,
@@ -455,10 +454,11 @@ export const VideoLightboxModal: React.FC<VideoLightboxModalProps> = ({
                   type="button"
                   className="card-action-btn variant-primary-solid"
                   onClick={() => onDownload(currentVideo.itemId)}
+                  disabled={isSaved}
                   style={{ padding: '5px 12px', fontSize: 11 }}
                 >
                   <DownloadIcon size={12} />
-                  <span>{activeVariant?.readiness === 'stream_manifest' ? '結合保存' : '動画を保存'}</span>
+                  <span>{isSaved ? '保存済み' : activeVariant?.readiness === 'stream_manifest' ? '結合保存' : '動画を保存'}</span>
                 </button>
               )
             )}

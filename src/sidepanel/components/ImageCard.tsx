@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { isDownloadActive, isDownloadSaved } from '@shared/download-state';
 import type { CardSize, ImageItem, ItemDownloadState } from '@shared/types';
 import {
   CheckIcon,
@@ -42,6 +43,10 @@ export const ImageCard: React.FC<ImageCardProps> = ({
   const activeVariant =
     item.variants.find((v) => v.url === item.selectedUrl) || item.variants[0];
   const selectedUrl = item.selectedUrl;
+  const isDownloading = isDownloadActive(downloadState);
+  const isSaved = isDownloadSaved(downloadState, selectedUrl);
+  const saveLabel = isSaved ? '保存済み' : '保存';
+  const saveTitle = isDownloading ? '保存処理中' : isSaved ? '保存済み' : 'この画像を保存';
   const thumbnailVariant =
     item.variants.find((variant) => variant.url === item.primaryUrl && !variant.largeDataRefId) ??
     item.variants.find(
@@ -233,7 +238,7 @@ export const ImageCard: React.FC<ImageCardProps> = ({
         )}
 
         {/* Download Status Badge (Anchored cleanly inside thumbnail stage) */}
-        {downloadState && downloadState.status !== 'idle' && (
+        {downloadState && downloadState.status !== 'idle' && (isDownloading || downloadState.targetUrl === selectedUrl) && (
           <div className={`card-download-pill ${downloadStatusClass}`}>
             {downloadState.status === 'completed' && '保存完了'}
             {downloadState.status === 'in_progress' && 'ダウンロード中'}
@@ -345,6 +350,7 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                 type="button"
                 className="card-action-btn variant-primary-tint"
                 onClick={handleDownloadClick}
+                disabled={isDownloading || isSaved}
                 style={{
                   flex: 1,
                   minWidth: 0,
@@ -352,10 +358,10 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                   fontSize: 10,
                   lineHeight: 1.2,
                 }}
-                title="この画像を保存"
+                title={saveTitle}
               >
                 <DownloadIcon size={10} />
-                <span>保存</span>
+                <span>{saveLabel}</span>
               </button>
 
               <button
@@ -375,11 +381,12 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                 type="button"
                 className="card-action-btn variant-primary-tint"
                 onClick={handleDownloadClick}
+                disabled={isDownloading || isSaved}
                 style={{ flex: 1.2, minWidth: 0, padding: '5px 8px', fontSize: 11 }}
-                title="この画像を保存"
+                title={saveTitle}
               >
                 <DownloadIcon size={12} />
-                <span>保存</span>
+                <span>{saveLabel}</span>
               </button>
 
               {onOpenPreview && (
@@ -425,6 +432,7 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                 type="button"
                 className="card-action-btn variant-primary-tint"
                 onClick={handleDownloadClick}
+                disabled={isDownloading || isSaved}
                 style={{
                   flex: 1,
                   minWidth: 0,
@@ -432,10 +440,10 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                   fontSize: 10,
                   lineHeight: 1.2,
                 }}
-                title="この画像を保存"
+                title={saveTitle}
               >
                 <DownloadIcon size={10} />
-                <span>保存</span>
+                <span>{saveLabel}</span>
               </button>
 
               <button

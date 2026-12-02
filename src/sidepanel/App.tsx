@@ -1,4 +1,5 @@
 import { useCallback, useId, useMemo, useState } from 'react';
+import { isDownloadActive, isDownloadSaved } from '@shared/download-state';
 import type { ImageItem, TabSessionSnapshot, VideoItem } from '@shared/types';
 import { formatByteSize, getActiveVideoVariant, isVideoSelectable } from '@shared/video-utils';
 import { isXProfilePhotoPage } from '@shared/x-photo-utils';
@@ -72,6 +73,7 @@ export function App() {
   });
 
   const { mediaMode, setMediaMode, image: imagePrefs, video: videoPrefs } = usePanelPreferences();
+  const isImageMode = mediaMode === 'image';
   const [optionsOpen, setOptionsOpen] = useState(false);
   const optionsId = useId();
   const [unknownSelectionBySession, setUnknownSelectionBySession] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -176,29 +178,48 @@ export function App() {
   const hasImageVariants = useMemo(() => rawItems.some((i) => i.variants.length > 1), [rawItems]);
   const hasVideoVariants = useMemo(() => rawVideos.some((v) => v.variants.length > 1), [rawVideos]);
 
+  const batchImageIds = useMemo(() => {
+    if (!isImageMode || selectedImageIds.size === 0) return [];
+    return selectableImages
+      .filter(({ itemId, selectedUrl }) => selectedImageIds.has(itemId) &&
+        !isDownloadActive(downloads[itemId]) && !isDownloadSaved(downloads[itemId], selectedUrl))
+      .map(({ itemId }) => itemId);
+  }, [isImageMode, selectableImages, selectedImageIds, downloads]);
+
+  const videosById = useMemo(() => new Map(rawVideos.map((video) => [video.itemId, video])), [rawVideos]);
+  const batchVideos = useMemo(() => {
+    if (isImageMode || selectedVideoIds.size === 0) return [];
+    const eligible: VideoItem[] = [];
+    for (const id of selectedVideoIds) {
+      const video = videosById.get(id);
+      if (video && isVideoSelectable(video) && !isDownloadActive(downloads[id]) &&
+        !isDownloadSaved(downloads[id], video.selectedUrl)) {
+        eligible.push(video);
+      }
+    }
+    return eligible;
+  }, [isImageMode, videosById, selectedVideoIds, downloads]);
+
   const handleBatchVideoDownload = useCallback(() => {
-    const ids = Array.from(selectedVideoIds);
-    if (ids.length === 0) return;
+    if (batchVideos.length === 0) return;
 
     // Safety confirmation for heavy multi-video batch downloads (5+ videos or >=300MB known size)
     let knownTotalBytes = 0;
-    for (const v of rawVideos) {
-      if (selectedVideoIds.has(v.itemId)) {
-        const av = getActiveVideoVariant(v.variants, v.selectedUrl);
-        if (av?.readiness === 'ready' && av.fileSizeBytes) knownTotalBytes += av.fileSizeBytes;
-      }
+    for (const video of batchVideos) {
+      const variant = getActiveVideoVariant(video.variants, video.selectedUrl);
+      if (variant?.readiness === 'ready' && variant.fileSizeBytes) knownTotalBytes += variant.fileSizeBytes;
     }
 
-    if (ids.length >= 5 || knownTotalBytes >= 300 * 1024 * 1024) {
+    if (batchVideos.length >= 5 || knownTotalBytes >= 300 * 1024 * 1024) {
       const sizeNotice = knownTotalBytes > 0 ? `（判明分合計: 約 ${formatByteSize(knownTotalBytes)}）` : '';
       const confirmed = window.confirm(
-        `選択中の動画 ${ids.length} 件${sizeNotice}を一括ダウンロードしますか？`,
+        `選択中の動画 ${batchVideos.length} 件${sizeNotice}を一括ダウンロードしますか？`,
       );
       if (!confirmed) return;
     }
 
-    void enqueueDownloads(ids);
-  }, [selectedVideoIds, rawVideos, enqueueDownloads]);
+    void enqueueDownloads(batchVideos.map(({ itemId }) => itemId));
+  }, [batchVideos, enqueueDownloads]);
 
   const handleCancelActiveDownloads = useCallback(
     (itemIds: string[]) => {
@@ -212,7 +233,6 @@ export function App() {
   const showImageEmptyView = isGlobalBlockedStatus || filteredItems.length === 0;
   const showVideoEmptyView = isGlobalBlockedStatus || filteredVideos.length === 0;
 
-  const isImageMode = mediaMode === 'image';
   const selection = isImageMode ? imageSelection : videoSelection;
   const selectedCount = isImageMode ? imageSelection.visibleSelectedCount : selectedVideoIds.size;
   const hasVariants = isImageMode ? hasImageVariants : hasVideoVariants;
@@ -272,12 +292,12 @@ export function App() {
 
           <SelectionToolbar
             mediaMode={mediaMode}
-            selectedCount={selectedCount}
+            downloadCount={isImageMode ? batchImageIds.length : batchVideos.length}
             hiddenSelectedCount={selection.hiddenSelectedCount}
             selectableCount={selection.selectableCount}
             onSelectVisible={selection.onSelectVisible}
             onDownloadSelected={isImageMode
-              ? () => void enqueueDownloads(imageSelection.visibleSelectedIds)
+              ? () => void enqueueDownloads(batchImageIds)
               : handleBatchVideoDownload}
           />
 

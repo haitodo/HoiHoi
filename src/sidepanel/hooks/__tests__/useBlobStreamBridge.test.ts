@@ -61,6 +61,14 @@ describe('panel transfer isolation', () => {
     return response;
   }
 
+  function fetchHls(manifestUrl: string) {
+    const response = vi.fn();
+    expect(messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL',
+      mediaMode: 'video', recipientPanelId: PANEL_INSTANCE_ID, tabId: 1, itemId: 'vid_1', transferId: 'hls',
+      url: manifestUrl, maxBytes: VIDEO_BLOB_MAX_BYTES, assembleHls: true }, {}, response)).toEqual([true]);
+    return response;
+  }
+
   function mockTemporaryMediaFile() {
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     const writer = {
@@ -108,10 +116,7 @@ describe('panel transfer isolation', () => {
       .mockResolvedValueOnce(new Response(manifest))
       .mockResolvedValueOnce(new Response(new Uint8Array([1, 2])))
       .mockResolvedValueOnce(new Response(new Uint8Array([3, 4])));
-    const response = vi.fn();
-    expect(messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL',
-      mediaMode: 'video', recipientPanelId: PANEL_INSTANCE_ID, tabId: 1, itemId: 'vid_1', transferId: 'hls',
-      url: manifestUrl, maxBytes: VIDEO_BLOB_MAX_BYTES, assembleHls: true }, {}, response)).toEqual([true]);
+    const response = fetchHls(manifestUrl);
 
     await vi.waitFor(() => expect(response).toHaveBeenCalledWith({ ok: true, data: {
       mode: 'object_url', objectUrl: 'blob:isolated', finalUrl: manifestUrl, mimeType: 'video/mp2t',
@@ -123,6 +128,45 @@ describe('panel transfer isolation', () => {
     messages.emit({ channel: 'WIC_BG_TO_PANEL_RPC', type: 'PANEL_REVOKE_OBJECT_URL',
       objectUrl: 'blob:isolated' }, {}, vi.fn());
     expect(directory.removeEntry).toHaveBeenCalledOnce();
+  });
+
+  it('streams HLS past the HTTP video limit when a temporary file is available', async () => {
+    const { writer } = mockTemporaryMediaFile();
+    const manifest = '#EXTM3U\n#EXTINF:10,\nlarge.ts\n#EXTINF:10,\nlast.ts\n#EXT-X-ENDLIST';
+    // Model a large chunk at the buffer boundary without allocating a gigabyte in the test.
+    const large = new Uint8Array([1]);
+    Object.defineProperty(large, 'byteLength', { value: VIDEO_BLOB_MAX_BYTES });
+    const largeSegment = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(large);
+      controller.close();
+    } });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(manifest))
+      .mockResolvedValueOnce(new Response(largeSegment))
+      .mockResolvedValueOnce(new Response(new Uint8Array([2])));
+
+    const response = fetchHls('https://example.com/large.m3u8');
+    await vi.waitFor(() => expect(response).toHaveBeenCalledWith({ ok: true, data: expect.objectContaining({
+      totalBytes: VIDEO_BLOB_MAX_BYTES + 1,
+    }) }));
+    expect(writer.write).toHaveBeenCalledTimes(2);
+    expect(writer.close).toHaveBeenCalledOnce();
+  });
+
+  it('reports temporary storage exhaustion during HLS assembly and clears the partial file', async () => {
+    const { writer, directory } = mockTemporaryMediaFile();
+    writer.write.mockRejectedValueOnce(new DOMException('Quota reached', 'QuotaExceededError'));
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response('#EXTM3U\n#EXTINF:10,\na.ts\n#EXT-X-ENDLIST'))
+      .mockResolvedValueOnce(new Response(new Uint8Array([1])));
+
+    const response = fetchHls('https://example.com/video.m3u8');
+    await vi.waitFor(() => expect(response).toHaveBeenCalledWith(expect.objectContaining({
+      ok: false, code: 'FILE_NO_SPACE',
+    })));
+    expect(writer.abort).toHaveBeenCalledOnce();
+    expect(directory.removeEntry).toHaveBeenCalledOnce();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
   it.each([

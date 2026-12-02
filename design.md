@@ -275,26 +275,29 @@ stateDiagram-v2
   [*] --> idle
   idle --> queued : PANEL_ENQUEUE_DOWNLOADS
   queued --> starting : 空きスロットあり (active < 3)
+  starting --> completed : Chromeの履歴で保存済みと確認
   starting --> in_progress : chrome.downloads.download 成功 (downloadId発行)
   starting --> failed : API例外 / blob失効 / URL解決失敗
   in_progress --> completed : onChanged (state = complete)
   in_progress --> failed : onChanged (state = interrupted, 非キャンセル)
   in_progress --> canceled : onChanged (USER_CANCELED / USER_SHUTDOWN)
+  completed --> idle : onChanged (exists = false)
   failed --> queued : PANEL_RETRY_FAILED_DOWNLOADS
   canceled --> queued : 個別再ダウンロード操作時
 ```
 
 - **同時実行制御**: 全タブ合計（またはタブ単位、初期値は拡張全体で `MAX_CONCURRENT_DOWNLOADS = 3`）で `starting` + `in_progress` の件数が `3` 未満の間、FIFO キューから順次取り出して開始する。
+- HTTP(S)の画像・動画は、取得前にChromeの完了済みダウンロード履歴を照合する。Blob経由で保存する場合は、取得元URLのハッシュをBlob URLのフラグメントに付ける。過去版のBlob経由の履歴は、同じ拡張機能のBlob URL、保存先の相対パス、ファイルサイズを照合する。
 - **`chrome.downloads.download` 呼び出しオプション**:
   ```ts
   const downloadId = await chrome.downloads.download({
     url: downloadableUrl,
     filename: sanitizedRelativeFilename, // 安全なタイトル由来サブフォルダ + ファイル名
-    conflictAction: 'uniquify',          // AT-17: 既存ファイルを上書きせず連番付与
+    conflictAction: 'prompt',            // AT-17: 同名ファイルとの競合時はChromeが確認
     saveAs: false,
   });
   ```
-  ※ `chrome.downloads.onDeterminingFilename` リスナーは登録しない（他拡張機能と競合して Chrome 全体のファイル名決定を壊す既知問題があるため、`download()` 引数の `filename` + `conflictAction: 'uniquify'` を使う）。
+  Chromeに `download()` 引数の `filename` と `conflictAction` を渡し、保存先の決定を任せる。
 
 保存フォルダは `pageTitle` をそのままサニタイズする前に、`page-title-utils.ts` で独立したページ表記を除去する。`pageUrl` の既知のページ番号クエリまたは `/page/N/` と一致する番号だけを対象とし、オフセット・記事ID・番号が競合するURLは推測しない。表示・セッションの `pageTitle` は元の文字列を保持する。明示された `folderName` にはこの正規化を適用せず、従来のファイルシステム向けサニタイズのみを行う。画像・動画・キャプチャ画像・結合動画で同じ処理を使う。
 

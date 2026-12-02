@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ImageItem, TabSessionSnapshot, VideoItem, VideoVariant } from '@shared/types';
+import type { ImageItem, ItemDownloadState, TabSessionSnapshot, VideoItem, VideoVariant } from '@shared/types';
 import { App } from '../App';
 
 const panel = vi.hoisted(() => ({
@@ -114,6 +114,31 @@ describe('side panel media views', () => {
     expect(button).toBeDefined();
     act(() => button!.click());
   }
+
+  it('disables repeat saves and counts only available images in the batch download button', () => {
+    const saved = image(1, 'saved', 800);
+    const next = image(2, 'next', 800);
+    const items = [saved, next];
+    const selectedIds = items.map(({ itemId }) => itemId);
+    const completed: ItemDownloadState = {
+      itemId: saved.itemId, targetUrl: saved.selectedUrl, status: 'completed', retryable: false, updatedAt: 1,
+    };
+    const downloads = { [saved.itemId]: completed };
+    render({ items, selectedIds, downloads });
+
+    const savedButton = container.querySelector<HTMLButtonElement>('button[title="保存済み"]');
+    expect(savedButton?.disabled).toBe(true);
+    clickButton('ダウンロード (1)');
+    expect(panel.enqueueDownloads).toHaveBeenCalledWith([next.itemId]);
+
+    render({ items, selectedIds, downloads: {
+      ...downloads,
+      [next.itemId]: { ...completed, itemId: next.itemId, targetUrl: next.selectedUrl, status: 'starting' },
+    } });
+    expect(container.querySelector<HTMLButtonElement>('button[title="保存処理中"]')?.disabled).toBe(true);
+    clickButton('ダウンロード (0)');
+    expect(panel.enqueueDownloads).toHaveBeenCalledOnce();
+  });
 
   it('can request a rescan while the panel is still searching for images', () => {
     render({ scanStatus: 'scanning' });

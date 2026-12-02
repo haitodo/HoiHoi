@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { isDownloadActive, isDownloadSaved } from '@shared/download-state';
 import type { ImageItem, ItemDownloadState } from '@shared/types';
 import {
   CheckIcon,
@@ -27,6 +28,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
   items,
   currentIndex,
   isSelected,
+  downloadState,
   onClose,
   onNavigate,
   onToggleSelect,
@@ -65,6 +67,8 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
     currentItem.variants.find((v) => v.url === currentItem.selectedUrl) ||
     currentItem.variants[0];
   const selectedUrl = currentItem.selectedUrl;
+  const isDownloading = isDownloadActive(downloadState);
+  const isSaved = isDownloadSaved(downloadState, selectedUrl);
   const checked = Boolean(onToggleSelect && isSelected);
 
   const dimsText =
@@ -260,10 +264,11 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
               type="button"
               className="card-action-btn variant-primary-solid"
               onClick={() => onDownload(currentItem.itemId)}
+              disabled={isDownloading || isSaved}
               style={{ padding: '5px 12px', fontSize: 11 }}
             >
               <DownloadIcon size={12} />
-              <span>保存する</span>
+              <span>{isSaved ? '保存済み' : isDownloading ? '保存処理中' : '保存する'}</span>
             </button>
 
             <button

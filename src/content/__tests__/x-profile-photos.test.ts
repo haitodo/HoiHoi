@@ -70,7 +70,9 @@ it('collects X photo tiles as they appear and saves the selected high-resolution
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL', url: highResolution,
     }));
-    expect(download).toHaveBeenCalledWith(expect.objectContaining({ url: objectUrl }));
+    expect(download).toHaveBeenCalledWith(expect.objectContaining({
+      url: expect.stringContaining(`${objectUrl}#hoihoi-v1-`),
+    }));
     downloads.handleDownloadDelta({ id: downloadId, state: { current: 'complete' } });
   } finally {
     scanner.destroy();

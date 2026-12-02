@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DownloadManager } from '../download-manager';
 import { sessionStore } from '../session-store';
 import { refererRuleManager } from '../referer-rules';
-import { BLOB_DOWNLOAD_MAX_BYTES, VIDEO_BLOB_MAX_BYTES } from '@shared/constants';
+import { BLOB_DOWNLOAD_MAX_BYTES, STORAGE_KEYS, VIDEO_BLOB_MAX_BYTES } from '@shared/constants';
+
+const EXTENSION_ID = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
 describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
   let manager: DownloadManager;
@@ -34,6 +36,7 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
         search: vi.fn(async () => []),
       },
       runtime: {
+        id: EXTENSION_ID,
         sendMessage: vi.fn(async (msg: unknown) => {
           runtimeMessages.push(msg);
           return { ok: true };
@@ -58,6 +61,138 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
     return { pageUrl, url, itemId: sessionStore.getSnapshot(tabId).items[0]!.itemId };
   }
 
+  it('skips an existing Chrome download and allows a new save after Chrome reports removal', async () => {
+    const tabId = 618;
+    const { itemId, url } = image(tabId);
+    const search = vi.mocked(chrome.downloads.search);
+    search.mockImplementation(async (query) => {
+      expect(new RegExp(query.urlRegex!).test(url)).toBe(true);
+      expect(query).toMatchObject({ state: 'complete', exists: true });
+      return [{ id: 50, url, state: 'complete', exists: true } as chrome.downloads.DownloadItem];
+    });
+
+    manager.enqueue(tabId, [itemId]);
+    await vi.waitFor(() => expect(sessionStore.getSnapshot(tabId).downloads[itemId]).toMatchObject({
+      status: 'completed', downloadId: 50,
+    }));
+    expect(chrome.downloads.download).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+
+    manager.handleDownloadDelta({ id: 50, exists: { current: false } });
+    search.mockImplementation(async () => [{ id: 50, url, state: 'complete', exists: false } as chrome.downloads.DownloadItem]);
+    manager.enqueue(tabId, [itemId]);
+    await vi.waitFor(() => expect(startedDownloads).toHaveLength(1));
+    expect(chrome.downloads.download).toHaveBeenCalledWith(expect.objectContaining({
+      url, conflictAction: 'prompt', saveAs: false,
+    }));
+    manager.handleDownloadDelta({ id: startedDownloads[0]!.id, state: { current: 'complete' } });
+  });
+
+  it('finds a previously saved HTTP image by its source in Chrome history from a fresh session', async () => {
+    const tabId = 619;
+    const nextTabId = 620;
+    const { itemId, url } = image(tabId);
+    const objectUrl = `blob:chrome-extension://${EXTENSION_ID}/photo`;
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, data: {
+      mode: 'object_url', objectUrl, finalUrl: url, totalBytes: 123,
+    } });
+
+    manager.enqueue(tabId, [itemId], 'first-panel');
+    await vi.waitFor(() => expect(startedDownloads).toHaveLength(1));
+    const first = startedDownloads[0]!;
+    expect(first.url).toMatch(/#hoihoi-v1-[0-9a-f]{64}$/);
+    manager.handleDownloadDelta({ id: first.id, state: { current: 'complete' } });
+
+    vi.mocked(chrome.downloads.search).mockImplementation(async (query) => {
+      if (!query.urlRegex || !new RegExp(query.urlRegex).test(first.url)) return [];
+      return [{ ...first, state: 'complete', exists: true } as chrome.downloads.DownloadItem];
+    });
+    vi.mocked(chrome.runtime.sendMessage).mockClear();
+    const next = image(nextTabId);
+    new DownloadManager().enqueue(nextTabId, [next.itemId], 'new-panel');
+    await vi.waitFor(() => expect(sessionStore.getSnapshot(nextTabId).downloads[next.itemId]).toMatchObject({
+      status: 'completed', downloadId: first.id,
+    }));
+    expect(startedDownloads).toHaveLength(1);
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([123, 456])('checks legacy object URL downloads against the destination name and file size (%i bytes)', async (fileSize) => {
+    const tabId = 621 + fileSize;
+    const { itemId, url } = image(tabId);
+    const objectUrl = `blob:chrome-extension://${EXTENSION_ID}/photo`;
+    const earlierFilename = 'C:\\Downloads\\Gallery\\example (2).jpg';
+    vi.mocked(chrome.downloads.search).mockImplementation(async (query) => {
+      if (!query.filenameRegex || !new RegExp(query.filenameRegex).test(earlierFilename)) return [];
+      expect(query.fileSize).toBe(123);
+      return [{ id: 51, state: 'complete', exists: true, fileSize, filename: earlierFilename,
+        url: `blob:chrome-extension://${EXTENSION_ID}/legacy-photo` } as chrome.downloads.DownloadItem];
+    });
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, data: {
+      mode: 'object_url', objectUrl, finalUrl: url, totalBytes: 123,
+    } });
+
+    manager.enqueue(tabId, [itemId], 'image-panel');
+    if (fileSize === 123) {
+      await vi.waitFor(() => expect(sessionStore.getSnapshot(tabId).downloads[itemId]).toMatchObject({
+        status: 'completed', downloadId: 51,
+      }));
+      expect(startedDownloads).toHaveLength(0);
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'PANEL_REVOKE_OBJECT_URL', objectUrl,
+      }));
+    } else {
+      await vi.waitFor(() => expect(startedDownloads).toHaveLength(1));
+      manager.handleDownloadDelta({ id: startedDownloads[0]!.id, state: { current: 'complete' } });
+    }
+  });
+
+  it('skips a completed image when another click submits it with a new image', async () => {
+    const tabId = 616;
+    const { itemId, url } = image(tabId);
+    const nextUrl = 'https://cdn.v2ph.com/photos/next.jpg';
+    sessionStore.mergeCandidateGroups(tabId, sessionStore.getSession(tabId)!.scanEpoch, [{
+      occurrenceKey: 'next-photo', primaryUrl: nextUrl, domOrder: 2,
+      variants: [{ url: nextUrl, role: 'src', source: 'img', naturalWidth: 100, naturalHeight: 100 }],
+    }]);
+    const nextItem = sessionStore.getSnapshot(tabId).items[1]!;
+
+    manager.enqueue(tabId, [itemId]);
+    await vi.waitFor(() => expect(startedDownloads).toHaveLength(1));
+    manager.handleDownloadDelta({ id: startedDownloads[0]!.id, state: { current: 'complete' } });
+
+    manager.enqueue(tabId, [itemId, nextItem.itemId]);
+    await vi.waitFor(() => expect(sessionStore.getSnapshot(tabId).downloads[nextItem.itemId]?.status).toBe('in_progress'));
+    expect(sessionStore.getSnapshot(tabId).downloads[itemId]?.status).toBe('completed');
+    expect(startedDownloads.map((download) => download.url)).toEqual([url, nextUrl]);
+    manager.handleDownloadDelta({ id: startedDownloads[1]!.id, state: { current: 'complete' } });
+  });
+
+  it('allows another URL for a saved image and allows retry after a failed download', async () => {
+    const tabId = 617;
+    const { itemId, url } = image(tabId);
+    const otherUrl = 'https://cdn.v2ph.com/photos/example-large.jpg';
+    sessionStore.mergeCandidateGroups(tabId, sessionStore.getSession(tabId)!.scanEpoch, [{
+      occurrenceKey: 'large-photo', primaryUrl: url, domOrder: 1,
+      variants: [{ url: otherUrl, role: 'src', source: 'img', naturalWidth: 1200, naturalHeight: 1200 }],
+    }]);
+    expect(sessionStore.selectVariant(tabId, itemId, url)).toBe(true);
+    manager.enqueue(tabId, [itemId]);
+    await vi.waitFor(() => expect(startedDownloads).toHaveLength(1));
+    manager.handleDownloadDelta({ id: startedDownloads[0]!.id, state: { current: 'complete' } });
+
+    expect(sessionStore.selectVariant(tabId, itemId, otherUrl)).toBe(true);
+    manager.enqueue(tabId, [itemId]);
+    await vi.waitFor(() => expect(startedDownloads).toHaveLength(2));
+    manager.handleDownloadDelta({ id: startedDownloads[1]!.id, state: { current: 'interrupted' },
+      error: { current: 'NETWORK_FAILED' } });
+
+    manager.retryFailed(tabId, [itemId]);
+    await vi.waitFor(() => expect(startedDownloads).toHaveLength(3));
+    expect(startedDownloads.map((download) => download.url)).toEqual([url, otherUrl, otherUrl]);
+    manager.handleDownloadDelta({ id: startedDownloads[2]!.id, state: { current: 'complete' } });
+  });
+
   it('fetches HTTP images through their owning panel after installing the page Referer, then saves the bytes', async () => {
     const tabId = 610;
     const { pageUrl, url, itemId } = image(tabId);
@@ -72,7 +207,7 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
           mimeType: 'image/jpeg', totalBytes: 123 } };
       });
       manager.enqueue(tabId, [itemId], 'image-panel');
-      expect(acquire).toHaveBeenCalledWith(`${tabId}:${itemId}`, pageUrl, url);
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledWith(`${tabId}:${itemId}`, pageUrl, url));
       expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({
         type: 'PANEL_FETCH_HTTP_MEDIA_TO_OBJECT_URL',
       }));
@@ -333,10 +468,10 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
       });
       (chrome.downloads.search as ReturnType<typeof vi.fn>).mockResolvedValue([{ state: 'in_progress', bytesReceived: 1, totalBytes: 1000 }]);
       manager.enqueue(tabId, sessionStore.getSnapshot(tabId).videos.map((video) => video.itemId), 'panel-owner');
-      await vi.advanceTimersByTimeAsync(0);
-      expect(startedDownloads).toHaveLength(2);
+      await vi.waitFor(() => expect(startedDownloads).toHaveLength(2));
       expect(runtimeMessages).toEqual(expect.arrayContaining([expect.objectContaining({ recipientPanelId: 'panel-owner' })]));
       expect(release).not.toHaveBeenCalled();
+      vi.mocked(chrome.downloads.search).mockClear();
       await vi.advanceTimersByTimeAsync(2000);
       expect(chrome.downloads.search).not.toHaveBeenCalled();
       manager.setProgressSubscribers(new Set([tabId]));
@@ -346,9 +481,8 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
       await vi.advanceTimersByTimeAsync(2000);
       expect(chrome.downloads.search).toHaveBeenCalledTimes(2);
       manager.handleDownloadDelta({ id: startedDownloads[0]!.id, state: { current: 'complete' } });
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(startedDownloads).toHaveLength(3));
       expect(release).toHaveBeenCalledWith(expect.stringContaining(`${tabId}:`));
-      expect(startedDownloads).toHaveLength(3);
     } finally {
       acquire.mockRestore(); release.mockRestore(); vi.clearAllTimers(); vi.useRealTimers();
     }
@@ -362,14 +496,18 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
       variants: [{ url: 'https://example.com/one.jpg', role: 'src', source: 'img', naturalWidth: 100, naturalHeight: 100 }],
     }]);
     let finish!: () => void;
-    (chrome.storage.session.set as ReturnType<typeof vi.fn>).mockImplementationOnce(() =>
-      new Promise<void>((resolve) => { finish = resolve; }));
+    const set = chrome.storage.session.set as ReturnType<typeof vi.fn>;
+    set.mockImplementation(async (entries) => {
+      if (!finish && Object.hasOwn(entries, STORAGE_KEYS.ACTIVE_DOWNLOAD_INDEX)) {
+        await new Promise<void>((resolve) => { finish = resolve; });
+      }
+    });
     const itemId = sessionStore.getSnapshot(tabId).items[0]!.itemId;
     manager.enqueue(tabId, [itemId]);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await vi.waitFor(() => expect(finish).toBeDefined());
     manager.handleDownloadDelta({ id: startedDownloads[0]!.id, state: { current: 'complete' } });
     finish();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await vi.waitFor(() => expect(set).toHaveBeenCalledWith({ [STORAGE_KEYS.ACTIVE_DOWNLOAD_INDEX]: {} }));
     expect(sessionStore.getSnapshot(tabId).downloads[itemId]?.status).toBe('completed');
   });
 
@@ -567,6 +705,9 @@ describe('DownloadManager (Dual-Lane & Readiness Gate)', () => {
       type: 'PANEL_REVOKE_OBJECT_URL',
       objectUrl: mintedObjectUrl,
     });
+
+    manager.enqueue(tabId, ['vid_1', 'vid_2']);
+    expect(sessionStore.getSnapshot(tabId).downloads['vid_1']?.status).toBe('completed');
 
     // Cancel vid_2 mid-HTTP-stream and mark canceled immediately
     const canceledMidStream = await manager.cancelDownload(tabId, 'vid_2');

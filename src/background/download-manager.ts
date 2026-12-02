@@ -6,6 +6,7 @@ import {
   STORAGE_KEYS,
   VIDEO_BLOB_MAX_BYTES,
 } from '@shared/constants';
+import { isDownloadActive, isDownloadSaved } from '@shared/download-state';
 import {
   buildSafeDownloadFilename,
   buildSafeVideoDownloadFilename,
@@ -25,6 +26,13 @@ import type {
   MediaMode,
 } from '@shared/types';
 import { canDownloadVideoVariant, getActiveVideoVariant, inferVideoFormat } from '@shared/video-utils';
+import {
+  findLegacySavedBlob,
+  findSavedResolvedUrl,
+  findSavedSource,
+  mediaSourceTag,
+  tagMediaBlobUrl,
+} from './download-history';
 import { refererRuleManager } from './referer-rules';
 import { sessionStore } from './session-store';
 
@@ -45,6 +53,7 @@ interface ActiveHttpTransfer {
 
 interface PreparedHttpDownload {
   downloadableUrl: string;
+  sourceTag?: string;
   revokeObjectUrl?: string;
   refererRuleKey?: string;
   finalUrl?: string;
@@ -144,18 +153,11 @@ export class DownloadManager {
     for (const itemId of itemIds) {
       if (this.activeHttpTransfers.has(`${tabId}:${itemId}`)) continue;
       const existing = session.downloads.get(itemId);
-      if (
-        existing &&
-        (existing.status === 'queued' ||
-          existing.status === 'starting' ||
-          existing.status === 'in_progress')
-      ) {
-        continue; // Already queued or active
-      }
+      if (isDownloadActive(existing)) continue;
 
       if (isVideoItemId(itemId)) {
         const video = session.videoById.get(itemId);
-        if (!video) continue;
+        if (!video || isDownloadSaved(existing, video.selectedUrl)) continue;
 
         const activeVariant = getActiveVideoVariant(video.variants, video.selectedUrl);
         // Enforce Readiness Gate before queuing
@@ -188,7 +190,7 @@ export class DownloadManager {
         this.videoQueue.push({ tabId, itemId, panelId });
       } else {
         const item = session.itemById.get(itemId);
-        if (!item) continue;
+        if (!item || isDownloadSaved(existing, item.selectedUrl)) continue;
 
         const state: ItemDownloadState = {
           panelId,
@@ -529,6 +531,7 @@ export class DownloadManager {
       targetUrl,
       downloadableUrl,
       filename,
+      sourceTag: preparedHttp?.sourceTag,
       totalBytes: preparedHttp?.totalBytes,
       revokeObjectUrl: preparedHttp?.revokeObjectUrl,
       refererRuleKey: preparedHttp?.refererRuleKey,
@@ -578,6 +581,7 @@ export class DownloadManager {
     let containerExtension: '.mp4' | '.ts' | undefined;
     let revokeObjectUrl: string | undefined;
     let refererRuleKey: string | undefined;
+    let sourceTag: string | undefined;
 
     if (targetUrl.startsWith('blob:')) {
       const transferId = `vblob_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -681,6 +685,7 @@ export class DownloadManager {
       resolvedContentDisposition = preparedHttp.contentDisposition;
       resolvedMimeType = preparedHttp.mimeType;
       containerExtension = preparedHttp.containerExtension;
+      sourceTag = preparedHttp.sourceTag;
       if (preparedHttp.totalBytes && preparedHttp.totalBytes > 0) {
         resolvedByteLength = preparedHttp.totalBytes;
         if (!assembleHls) sessionStore.updateVideoMetadata(tabId, { url: targetUrl, fileSizeBytes: resolvedByteLength });
@@ -714,6 +719,7 @@ export class DownloadManager {
       targetUrl,
       downloadableUrl,
       filename,
+      sourceTag,
       totalBytes: resolvedByteLength,
       revokeObjectUrl,
       refererRuleKey,
@@ -735,9 +741,20 @@ export class DownloadManager {
     const transferId = `http_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const transfer: ActiveHttpTransfer = { tabId, itemId, transferId, targetUrl, panelId, canceled: false };
     this.activeHttpTransfers.set(transferKey, transfer);
+    let refererRuleRequested = false;
     let keepRefererRule = false;
     let prepared: PreparedHttpDownload | undefined;
+    let sourceTag: string | undefined;
     try {
+      sourceTag = await mediaSourceTag(targetUrl).catch(() => undefined);
+      const saved = sourceTag && await findSavedSource(targetUrl, sourceTag, !assembleHls);
+      if (transfer.canceled) return;
+      if (saved) {
+        this.markPreviouslySaved(tabId, itemId, targetUrl, saved.id);
+        return;
+      }
+
+      refererRuleRequested = true;
       await refererRuleManager.acquireDownloadRule(transferKey, pageUrl, targetUrl);
       if (transfer.canceled) return;
 
@@ -785,14 +802,14 @@ export class DownloadManager {
       keepRefererRule = true;
       prepared = { downloadableUrl: targetUrl, refererRuleKey: transferKey };
     } finally {
-      if (!keepRefererRule) await refererRuleManager.releaseDownloadRule(transferKey);
+      if (refererRuleRequested && !keepRefererRule) await refererRuleManager.releaseDownloadRule(transferKey);
       this.activeHttpTransfers.delete(transferKey);
     }
     if (transfer.canceled) {
       this.cleanupObjectUrlIfNeeded(prepared?.revokeObjectUrl);
       return;
     }
-    return prepared;
+    return prepared && { ...prepared, sourceTag };
   }
 
   private async startChromeDownload(params: {
@@ -801,6 +818,7 @@ export class DownloadManager {
     targetUrl: string;
     downloadableUrl: string;
     filename: string;
+    sourceTag?: string;
     totalBytes?: number;
     revokeObjectUrl?: string;
     refererRuleKey?: string;
@@ -811,16 +829,30 @@ export class DownloadManager {
       targetUrl,
       downloadableUrl,
       filename,
+      sourceTag,
       totalBytes,
       revokeObjectUrl,
       refererRuleKey,
     } = params;
 
     try {
+      let saved: chrome.downloads.DownloadItem | undefined;
+      if (sourceTag && !revokeObjectUrl && downloadableUrl !== targetUrl) {
+        saved = await findSavedResolvedUrl(downloadableUrl);
+      } else if (sourceTag && revokeObjectUrl && totalBytes && totalBytes > 0) {
+        saved = await findLegacySavedBlob(filename, totalBytes);
+      }
+      if (saved) {
+        this.cleanupObjectUrlIfNeeded(revokeObjectUrl);
+        if (refererRuleKey) void refererRuleManager.releaseDownloadRule(refererRuleKey);
+        this.markPreviouslySaved(tabId, itemId, targetUrl, saved.id);
+        return;
+      }
+
       const downloadId = await chrome.downloads.download({
-        url: downloadableUrl,
+        url: tagMediaBlobUrl(downloadableUrl, sourceTag),
         filename,
-        conflictAction: 'uniquify',
+        conflictAction: 'prompt',
         saveAs: false,
       });
 
@@ -868,7 +900,35 @@ export class DownloadManager {
     }
   }
 
+  private markPreviouslySaved(
+    tabId: number,
+    itemId: string,
+    targetUrl: string,
+    downloadId: number,
+  ): void {
+    sessionStore.updateDownloadState(tabId, {
+      itemId,
+      targetUrl,
+      downloadId,
+      status: 'completed',
+      retryable: false,
+      updatedAt: Date.now(),
+    });
+  }
+
   handleDownloadDelta(delta: chrome.downloads.DownloadDelta): void {
+    if (delta.exists?.current === false) {
+      for (const tabId of sessionStore.getAllTrackedTabIds()) {
+        const session = sessionStore.getSession(tabId);
+        for (const state of session?.downloads.values() ?? []) {
+          if (state.downloadId === delta.id && state.status === 'completed') {
+            sessionStore.updateDownloadState(tabId, {
+              ...state, downloadId: undefined, status: 'idle', updatedAt: Date.now(),
+            });
+          }
+        }
+      }
+    }
     const entry = this.activeDownloads.get(delta.id);
     if (!entry) return;
 
@@ -1049,6 +1109,13 @@ function classifyHttpFetchError(
     return {
       errorCategory: 'not_found',
       errorMessage: `${mediaLabel}URLが見つからないか期限切れです (${rawMessage ?? code})`,
+      retryable: true,
+    };
+  }
+  if (code === 'FILE_NO_SPACE') {
+    return {
+      errorCategory: 'file_system',
+      errorMessage: rawMessage || '保存に必要な空き容量が不足しています',
       retryable: true,
     };
   }

@@ -3,7 +3,7 @@ import { DownloadIcon } from './Icons';
 
 interface SelectionToolbarProps {
   mediaMode: MediaMode;
-  selectedCount: number;
+  downloadCount: number;
   hiddenSelectedCount: number;
   selectableCount: number;
   onSelectVisible: () => void;
@@ -12,7 +12,7 @@ interface SelectionToolbarProps {
 
 export function SelectionToolbar({
   mediaMode,
-  selectedCount,
+  downloadCount,
   hiddenSelectedCount,
   selectableCount,
   onSelectVisible,
@@ -35,10 +35,10 @@ export function SelectionToolbar({
         type="button"
         className="panel-control panel-control-primary"
         onClick={onDownloadSelected}
-        disabled={selectedCount === 0}
+        disabled={downloadCount === 0}
       >
         <DownloadIcon size={12} />
-        <span>ダウンロード ({selectedCount})</span>
+        <span>ダウンロード ({downloadCount})</span>
       </button>
 
       {hiddenSelectedCount > 0 && (

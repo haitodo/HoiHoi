@@ -13,9 +13,9 @@ export interface MediaBuffer {
   abort(): Promise<void>;
 }
 
-/** User-triggered only. OPFS scratch files avoid accumulating large videos in JS arrays. */
+/** User-triggered only. OPFS writes use the browser's storage quota unless a smaller limit is supplied. */
 export async function createMediaBuffer(
-  maxBytes: number,
+  maxBytes = Number.POSITIVE_INFINITY,
   { useTemporaryFile = true }: { useTemporaryFile?: boolean } = {},
 ): Promise<MediaBuffer> {
   let directory: FileSystemDirectoryHandle | undefined;

@@ -135,6 +135,9 @@ export function useBlobStreamBridge(): void {
         } };
       } catch (error) {
         if (controller.signal.aborted) return { ok: false, code: 'USER_CANCELED', error: 'キャンセルされました' };
+        if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+          return { ok: false, code: 'FILE_NO_SPACE', error: '動画の結合に必要な一時保存容量が不足しています' };
+        }
         return { ok: false, code: 'HLS_ASSEMBLY_FAILED', error: error instanceof Error ? error.message : String(error) };
       } finally {
         window.clearInterval(keepaliveTimer);

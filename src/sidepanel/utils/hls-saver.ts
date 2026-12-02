@@ -1,4 +1,3 @@
-import { VIDEO_BLOB_MAX_BYTES } from '@shared/constants';
 import type { MessageResult } from '@shared/messages';
 import { parseHlsMediaPlaylist } from '@shared/video-utils';
 import { readTextLimited } from '@shared/response-utils';
@@ -99,7 +98,7 @@ export async function downloadAndAssembleHlsVod(options: {
     : [...parsed.segmentUrls];
 
   const totalSegments = orderedUrls.length;
-  const sink = await createMediaBuffer(VIDEO_BLOB_MAX_BYTES);
+  const sink = await createMediaBuffer();
   let completedSegments = 0;
   let bytesReceived = 0;
 

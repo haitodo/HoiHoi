@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { isDownloadActive, isDownloadSaved } from '@shared/download-state';
 import { extractFilenameForSort } from '@shared/filename-utils';
 import type { CardSize, ItemDownloadState, VideoItem } from '@shared/types';
 import {
@@ -99,10 +100,8 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const durationText = formatVideoDuration(item.durationSec, item.isLive);
   const displayBasename = item.filenameHint || extractFilenameForSort(selectedUrl) || 'video';
 
-  const isDownloading =
-    downloadState?.status === 'queued' ||
-    downloadState?.status === 'starting' ||
-    downloadState?.status === 'in_progress';
+  const isDownloading = isDownloadActive(downloadState);
+  const isSaved = isDownloadSaved(downloadState, selectedUrl);
 
   const progressPercent =
     downloadState?.status === 'in_progress' &&
@@ -554,7 +553,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         )}
 
         {/* Live Download Progress Bar */}
-        {downloadState && downloadState.status !== 'idle' && (
+        {downloadState && downloadState.status !== 'idle' && (isDownloading || downloadState.targetUrl === selectedUrl) && (
           <div
             onClick={(e) => e.stopPropagation()}
             style={{
@@ -638,11 +637,12 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               type="button"
               className="card-action-btn variant-primary-tint"
               onClick={onDownload}
+              disabled={isSaved}
               style={{ flex: 1, padding: '4px 8px', fontSize: 11 }}
-              title="この動画をダウンロードします"
+              title={isSaved ? '保存済み' : 'この動画をダウンロードします'}
             >
               <DownloadIcon size={11} />
-              <span>保存</span>
+              <span>{isSaved ? '保存済み' : '保存'}</span>
             </button>
           ) : readiness === 'stream_manifest' ? (
             <>
@@ -651,11 +651,12 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                   type="button"
                   className="card-action-btn variant-primary-solid"
                   onClick={onDownload}
+                  disabled={isSaved}
                   style={{ padding: '4px 7px', fontSize: 10 }}
-                  title="非暗号化VODのHLSセグメントを取得・結合して単一ファイルに保存します"
+                  title={isSaved ? '保存済み' : '非暗号化VODのHLSセグメントを取得・結合して単一ファイルに保存します'}
                 >
                   <DownloadIcon size={10} />
-                  <span>結合保存</span>
+                  <span>{isSaved ? '保存済み' : '結合保存'}</span>
                 </button>
               )}
               {activeVariant?.format === 'hls' && (
